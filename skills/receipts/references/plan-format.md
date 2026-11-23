@@ -391,7 +391,7 @@ A quotation is text that the document puts between quotation marks, or on a bloc
 
 ### What counts as a quotation
 
-- Text between a pair of marks on one line: `“…”`, `"…"` (straight marks are paired in order: the first with the second, the third with the fourth), `「…」` and `『…』`. A pair inside a pair of the same marks, or inside another quotation, is part of the outer quotation. Single marks (`‘…’`, `'…'`) are not read: in English they are also apostrophes.
+- Text between a pair of marks on one line: `“…”`, `"…"` (straight marks are paired in order: the first with the second, the third with the fourth), `「…」` and `『…』`. A pair inside a pair of the same marks, or inside another quotation, is part of the outer quotation. A pair inside a mark that is never closed on the line is a quotation of its own. Single marks (`‘…’`, `'…'`) are not read: in English they are also apostrophes.
 - A block quote line: a line that starts with `>` in Markdown. The text after `> ` is one quotation, and quotation marks inside it do not make further quotations.
 - Nothing inside fenced or inline code.
 - A quotation counts only if it holds at least three words (runs of characters between spaces) or at least 12 characters that are not spaces. A shorter one is a `term` (`"확인됨"`, `"net income"`): `scan` lists it under `terms`, and it is not counted unless the plan names it.
@@ -404,7 +404,7 @@ A quotation is text that the document puts between quotation marks, or on a bloc
  "terms": [{"line": 9, "start": 4, "end": 9, "text": "확인됨", "form": "double"}]}
 ```
 
-`start` and `end` are the offsets of the text between the marks. `form` is `double`, `corner` (`「」`), `white_corner` (`『』`) or `block`.
+`start` and `end` are the offsets of the text between the marks, without the spaces at its ends. `form` is `double`, `corner` (`「」`), `white_corner` (`『』`) or `block`.
 
 ### The plan
 
@@ -427,32 +427,35 @@ The plan holds them in a list of its own, beside `claims`:
 | `source` | for `citation` | `file`: a `.txt` or `.md` file. `page`: optional, the page the quotation is on. `first_page`: optional, the printed number of the file's first page (default 1). |
 | `reason` | for `no_source` | Free text, for example `translated`, `oral`, `source not given` |
 
-A number inside a quotation is still a number. When it is part of the quoted words, a claim may say so: `{"id": "c4", "line": 7, "quote": "…", "number": "30%", "kind": "in_quote", "quotation": "q1"}`. Its verdict is the verdict of that quotation, with the reason `in_quote`. The number must stand between the quotation's marks, or the claim binds to nothing (`not_inside_quotation`).
+A number inside a quotation is still a number. When it is part of the quoted words, a claim may say so: `{"id": "c4", "line": 7, "quote": "…", "number": "30%", "kind": "in_quote", "quotation": "q1"}`. Its verdict is the verdict of that quotation, with the reason `in_quote`. The number must stand between the quotation's marks and outside an editor's insertion or an ellipsis, or the claim binds to nothing (`not_inside_quotation`).
+
+An entry binds to nothing (`invalid_quotation`) when it lacks what its kind needs (`source.file` for a citation, a `reason` for `no_source`), has another `kind`, or gives a `page` or `first_page` that is not a whole number. Its quotation stays `uncovered`.
 
 ### How the words are compared
 
 Both the quotation and the source are first put in the same form:
 
 1. Unicode NFKC.
-2. In the source, a hyphen at the end of a line between two letters is removed together with the line break (`infor-` / `mation`).
+2. In the source, a word split with a hyphen at the end of a line, between two letters, is read both ways: joined without the hyphen (`infor-` / `mation` as `information`) and joined with it (`state-` / `owned` as `state-owned`). The same holds when the break is also a page break: the word counts as on the page where it starts.
 3. In a `.md` source, `*`, `` ` `` and the marks that start a line (`#`, `>`, `-` with the space after them) are removed.
 4. Quotation marks `“ ” „ ‟ « » 「 」 『 』` become `"`, and `‘ ’ ‚ ‛` become `'`. Dashes `‐ ‑ ‒ – — ―` become `-`.
 5. Every run of white space, line breaks included, becomes one space.
-6. Upper and lower case are not told apart.
+6. Upper and lower case are not told apart (Unicode case folding: `STRASSE` and `Straße` are the same).
 7. Punctuation at the very start or end of the quotation, and of each part of an ellipsis (`. , ; : ! ?` and the same in full width), is dropped.
 
 Then:
 
-- **Ellipsis.** `...`, `…`, `[...]`, `[…]`, `(...)` and `(…)` in the quotation split it into parts. The parts must appear in the source in the same order, each one starting no more than 2,000 characters after the end of the one before. Every part must hold at least 6 characters that are not spaces, or the quotation is `unverifiable` (`segment_too_short`).
-- **Square brackets.** Other text in square brackets (`[the company]`) is an editor's insertion. It stands for up to 40 characters of the source, any characters.
-- **Page.** A source file is split into pages at form feed characters (`\f`), the page break that `pdftotext` writes. With `page`, the first part of the quotation must start on that page, counting the file's first page as `first_page`.
+- **Ellipsis.** `...`, `…`, `⋯`, `···`, and the same in square or round brackets, split the quotation into parts. The parts must appear in the source in the same order, each one starting no more than 2,000 characters (in the normal form) after the end of the one before. Every occurrence of every part is tried. An ellipsis at the very start or end of the quotation leaves no part there.
+- **Length.** Every part, and a quotation without an ellipsis, must hold at least 6 characters that are not spaces, outside square brackets, or the quotation is `unverifiable` (`segment_too_short`).
+- **Square brackets.** Other text in square brackets (`[the company]`) is an editor's insertion. Inside a part it stands for up to 40 characters of the source, any characters. At the start or end of a part it is left out of the comparison.
+- **Page.** A source file is split into pages at form feed characters (`\f`), the page break that `pdftotext` writes. With `page`, the first part of the quotation must start on that page, counting the file's first page as `first_page`. When the quotation starts with an insertion, it may start up to 40 characters earlier, so also on the page before. A form feed at the very end of the file does not start a page.
 
 ### Verdicts
 
 | Verdict | Reason | When |
 |---|---|---|
 | `verified` | `match` | The words are in the source (on the page, if one is given). The note says when an ellipsis or a bracket was used, or when the case differs. |
-| `wrong` | `not_in_source` | The source was read and the words are not in it. The receipt shows the closest passage it found, as a help to the reader. |
+| `wrong` | `not_in_source` | The source was read and the words are not in it. When the source has a passage at least half alike, the receipt shows the closest one, as a help to the reader. |
 | `wrong` | `page_mismatch` | The words are in the source, but not on the page given. The receipt names the pages where they are. |
 | `unverifiable` | `declared_no_source` | `no_source` |
 | `unverifiable` | `segment_too_short` | An ellipsis leaves a part shorter than 6 characters |
@@ -466,10 +469,10 @@ A missing or unreadable source file stops the run (exit code 2), as for numbers.
 
 ### Output
 
-`receipts.json` gets `quotation_counts` (`quotations`, `verified`, `wrong`, `unverifiable`, `uncovered`), `quotations` (one row per plan entry, with `line`, `start`, `end`, `text`, `verdict`, `reason`, `source`, `page`, `note`, and `closest` for `not_in_source`: the passage and its similarity), `quotations_uncovered` and `terms` (how many short terms were not counted). When the document has a quotation or the plan names one, the Markdown receipt has a second first line, `N quotations / … verified / … wrong / … unverifiable / … uncovered`, and a table for each verdict. A document without quotations gets the receipt it got before.
+`receipts.json` gets `quotation_counts` (`quotations`, `verified`, `wrong`, `unverifiable`, `uncovered`), `quotations` (one row per plan entry, with `line`, `start`, `end`, `text`, `verdict`, `reason`, `source`, `page`, `note`, and `closest` for a `not_in_source` row that has one: the passage and its similarity), `quotations_uncovered` and `terms` (how many short terms were not counted). When the document has a quotation or the plan names one, the Markdown receipt has a second first line, `N quotations / … verified / … wrong / … unverifiable / … uncovered`, and a table for each verdict. A document without quotations gets the receipt it got before.
 
 A `wrong` quotation sets exit code 1, as a `wrong` number does. With `--strict`, an `unverifiable` or `uncovered` quotation does too.
 
 ### What this does not do
 
-It does not tell whether a quotation is used fairly, whether the source is the right one, or whether a paraphrase without quotation marks says what the source says. It does not read single quotation marks, quotations that run over two lines, PDFs or web pages. The words are compared after the steps above and nothing else: a changed word, an added word or a dropped word is `wrong`.
+It does not tell whether a quotation is used fairly, whether the source is the right one, or whether a paraphrase without quotation marks says what the source says. It does not read single quotation marks, quotations that run over two lines, PDFs or web pages. Straight marks (`"`) are paired in the order they stand on a line, so a lone one, such as an inch mark, upsets the pairs after it on that line. The words are compared after the steps above and nothing else: a changed word, an added word or a dropped word is `wrong`. Text in square brackets is never compared, even where the source has the same brackets, so a changed word inside brackets is not caught. Markdown marks inside a quotation are compared as they stand. A soft hyphen (U+00AD) is not removed, at a line end or elsewhere.

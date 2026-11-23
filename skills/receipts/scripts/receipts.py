@@ -1621,14 +1621,18 @@ QUOTE_PAIRS = (("“", "”", "double"), ("「", "」", "corner"), ("『", "』"
 QUOTE_MIN_WORDS, QUOTE_MIN_CHARS = 3, 12
 QUOTE_GAP = 2000            # an ellipsis may skip at most this many characters of the source
 QUOTE_BRACKET = 40          # an editor's insertion stands for up to this many characters
-QUOTE_PART_MIN = 6          # characters that are not spaces, in each part of an ellipsis
+QUOTE_PART_MIN = 6          # characters that are not spaces, in each part, outside square brackets
 QUOTE_SOURCES = (".txt", ".md")
 QUOTE_EDGE = ".,;:!?。、，．；：！？"
 _QMARK = str.maketrans({"“": '"', "”": '"', "„": '"', "‟": '"', "«": '"', "»": '"', "「": '"', "」": '"', "『": '"',
                         "』": '"', "‘": "'", "’": "'", "‚": "'", "‛": "'", "‐": "-", "‑": "-", "‒": "-", "–": "-",
                         "—": "-", "―": "-"})
-ELLIPSIS_RE = re.compile(r"\[\s*\.{3,}\s*\]|\(\s*\.{3,}\s*\)|\.{3,}")
+# after NFKC: "…" is "...", and Korean texts also write "⋯" and "···"
+ELLIPSIS_RE = re.compile(r"\[\s*(?:\.{3,}|⋯+|·{3,})\s*\]|\(\s*(?:\.{3,}|⋯+|·{3,})\s*\)|\.{3,}|⋯+|·{3,}")
 BRACKET_RE = re.compile(r"\[[^\[\]]*\]")
+# in the quotation as written (before NFKC), the places that are not compared with the source
+RAW_SKIP_RE = re.compile(r"\[[^\[\]]*\]|\.{3,}|…+|⋯+|·{3,}")
+_LINE_HYPHEN = re.compile(r"(?<=[^\W\d_])-[ \t]*\r?\n[ \t]*(\f?)[ \t]*([^\W\d_]+)")
 
 
 class Quotation:
@@ -1671,20 +1675,19 @@ def scan_quotations(lines):
                 return any(x <= pos < y for x, y in code)
 
             for left, right, form in QUOTE_PAIRS:
-                opened = []          # a pair inside a pair of the same marks belongs to the outer one
+                opened = []
                 for k, ch in enumerate(line):
                     if in_code_span(k):
                         continue
                     if ch == left:
                         opened.append(k)
                     elif ch == right and opened:
-                        a = opened.pop()
-                        if not opened:
-                            found.append((a + 1, k, form))
+                        found.append((opened.pop() + 1, k, form))
             straight = [k for k, ch in enumerate(line) if ch == '"' and not in_code_span(k)]
             for k in range(0, len(straight) - 1, 2):
                 found.append((straight[k] + 1, straight[k + 1], "double"))
-            # a passage inside another one (a quotation within a quotation) is part of the outer one
+            # a passage inside another one (a quotation within a quotation) is part of the outer one; a pair inside
+            # a mark that is never closed stays a quotation of its own
             found = [f for f in found if not any(o != f and o[0] <= f[0] and f[1] <= o[1] for o in found)]
         for a, b, form in sorted(found):
             raw = line[a:b]
@@ -1699,89 +1702,115 @@ def scan_quotations(lines):
     return quotations, terms
 
 
-def _qchars(text: str) -> str:
+def _fold(text: str, fold: bool) -> str:
     text = unicodedata.normalize("NFKC", text).translate(_QMARK)
-    return "".join(ch.lower() if len(ch.lower()) == 1 else ch for ch in text)
+    return text.casefold() if fold else text
 
 
-def _prepare_source(raw: str, markdown: bool) -> str:
-    """Steps 2 and 3 of section 10: Markdown marks out, and a word split at a line end joined again."""
+def _qnorm_source(raw: str, markdown: bool, fold: bool = True, keep_hyphen: bool = False):
+    """The source in normal form (steps 1 to 6), with the page of every character. Pages are split at form feeds.
+    A word split with a hyphen at a line end is joined: without the hyphen, or with it when keep_hyphen is set."""
+    raw = unicodedata.normalize("NFKC", raw).translate(_QMARK)
     if markdown:
         raw = re.sub(r"(?m)^[ \t]*(?:#{1,6}|>|-)[ \t]+", "", raw).replace("*", "").replace("`", "")
-    return re.sub(r"(?<=[^\W\d_])-[ \t]*\r?\n[ \t]*(?=[^\W\d_])", "", raw)
-
-
-def _qnorm_source(raw: str, markdown: bool):
-    """The source in normal form, with the page of every character. Pages are split at form feeds."""
-    raw = _prepare_source(raw, markdown)
-    out, pages, page = [], [], 1
-    for ch in _qchars(raw):
-        if ch == "\f":
+    # a word that runs over a page break is put on the page it starts on
+    raw = _LINE_HYPHEN.sub(lambda m: ("-" if keep_hyphen else "") + m.group(2) + m.group(1), raw)
+    out, pages, page, last = [], [], 1, 1
+    for c in raw:
+        if c == "\f":
             page += 1
-            ch = " "
-        if ch.isspace():
+            c = " "
+        if c.isspace():
             if out and out[-1] != " ":
                 out.append(" ")
                 pages.append(page)
             continue
-        out.append(ch)
-        pages.append(page)
-    return "".join(out), pages, page
+        last = page
+        for ch in (c.casefold() if fold else c):
+            out.append(ch)
+            pages.append(page)
+    return "".join(out), pages, last
 
 
-def _qnorm_text(text: str) -> str:
-    return re.sub(r"\s+", " ", _qchars(text)).strip()
-
-
-def _quote_parts(text: str):
-    """The parts of a quotation: split at an ellipsis, each part a regex with an editor's insertion as a gap."""
-    norm = _qnorm_text(text).strip(QUOTE_EDGE + " ")
+def _quote_parts(text: str, fold: bool = True):
+    """The parts of a quotation, split at an ellipsis. Each part: (regex, characters outside brackets, leading
+    bracket). An editor's insertion inside a part is a gap; one at the start or end of a part is left out."""
+    norm = re.sub(r"\s+", " ", _fold(text, fold)).strip().strip(QUOTE_EDGE + " ")
+    has_ellipsis = bool(ELLIPSIS_RE.search(norm))
     pieces = [p.strip(QUOTE_EDGE + " ") for p in ELLIPSIS_RE.split(norm)]
-    pieces = [p for p in pieces if p]
     parts, bracket = [], False
     for p in pieces:
-        literal = BRACKET_RE.sub("", p)
-        chunks = [re.escape(c) for c in BRACKET_RE.split(p)]
-        bracket = bracket or len(chunks) > 1
-        parts.append((re.compile((".{0,%d}" % QUOTE_BRACKET).join(chunks)), len(re.sub(r"\s", "", literal))))
-    return parts, len(pieces) > 1 or bool(ELLIPSIS_RE.search(norm)), bracket
-
-
-def _find_chain(parts, source: str, start_ok=None):
-    """Every way the parts can be found in order, each within QUOTE_GAP of the one before. Yields (start, end)."""
-    first = parts[0][0]
-    for m in first.finditer(source):
-        if start_ok and not start_ok(m.start()):
+        if not p:
             continue
-        end, ok = m.end(), True
-        for rx, _ in parts[1:]:
-            n = rx.search(source, end, min(len(source), end + QUOTE_GAP + 2000))
-            if not n or n.start() - end > QUOTE_GAP:
-                ok = False
-                break
-            end = n.end()
-        if ok:
-            yield m.start(), end
+        chunks = BRACKET_RE.split(p)
+        bracket = bracket or len(chunks) > 1
+        lead = BRACKET_RE.match(p) is not None
+        while chunks and not chunks[0].strip(QUOTE_EDGE + " "):
+            chunks.pop(0)
+        while chunks and not chunks[-1].strip(QUOTE_EDGE + " "):
+            chunks.pop()
+        if not chunks:
+            parts.append((None, 0, lead))
+            continue
+        chunks[0] = chunks[0].lstrip(QUOTE_EDGE + " ")
+        chunks[-1] = chunks[-1].rstrip(QUOTE_EDGE + " ")
+        size = sum(len(re.sub(r"\s", "", c)) for c in chunks)
+        rx = re.compile((".{0,%d}" % QUOTE_BRACKET).join(re.escape(c) for c in chunks))
+        parts.append((rx, size, lead))
+    return parts, has_ellipsis, bracket
+
+
+def _find_chains(parts, source: str, start_ok=None):
+    """Every way the parts can be found in order, each starting at most QUOTE_GAP characters after the end of the
+    one before. Every occurrence of every part is tried. Yields (start, end) of the whole."""
+    def rest(i, pos):
+        if i == len(parts):
+            return pos
+        rx = parts[i][0]
+        at = pos
+        while True:
+            m = rx.search(source, at)
+            if not m or m.start() > pos + QUOTE_GAP:
+                return None
+            end = rest(i + 1, m.end())
+            if end is not None:
+                return end
+            at = m.start() + 1
+
+    first, at = parts[0][0], 0
+    while True:
+        m = first.search(source, at)
+        if not m:
+            return
+        if start_ok is None or start_ok(m.start()):
+            end = rest(1, m.end())
+            if end is not None:
+                yield m.start(), end
+        at = m.start() + 1
 
 
 def _closest(text: str, source: str):
     """A help for the reader: the passage of the source most like the quotation, by its first and last words."""
     import difflib
-    q = BRACKET_RE.sub(" ", ELLIPSIS_RE.sub(" ", _qnorm_text(text))).strip(QUOTE_EDGE + " ")
+    q = BRACKET_RE.sub(" ", ELLIPSIS_RE.sub(" ", re.sub(r"\s+", " ", _fold(text, True)))).strip(QUOTE_EDGE + " ")
+    q = re.sub(r"\s+", " ", q)[:400]
     words = q.split()
     if not words or not source:
         return None
-    anchors = set()
-    for w in words[:3] + words[-3:]:
+    anchors = []
+    for w in dict.fromkeys(words[:3] + words[-3:]):
         at = source.find(w)
-        while at >= 0 and len(anchors) < 400:
-            anchors.add(at)
+        while at >= 0 and len(anchors) < 120:
+            anchors.append(at)
             at = source.find(w, at + 1)
     best = (0.0, "")
     for at in anchors:
         for a in (at, max(0, at - len(q) + len(words[-1]))):
             window = source[a:a + len(q) + 10]
-            r = difflib.SequenceMatcher(None, q, window, autojunk=False).ratio()
+            sm = difflib.SequenceMatcher(None, q, window, autojunk=False)
+            if sm.real_quick_ratio() <= best[0] or sm.quick_ratio() <= best[0]:
+                continue
+            r = sm.ratio()
             if r > best[0]:
                 best = (r, window)
     return {"passage": best[1].strip(), "similarity": round(best[0], 2)} if best[0] >= 0.5 else None
@@ -1792,61 +1821,59 @@ def judge_quotation(entry: dict, q: Quotation, base: str) -> dict:
     if entry.get("kind", "citation") == "no_source":
         out.update(reason="declared_no_source", note=str(entry.get("reason", "")))
         return out
-    src = entry.get("source")
-    if entry.get("kind", "citation") != "citation" or not isinstance(src, dict) or not isinstance(src.get("file"), str):
-        out.update(reason="invalid_quotation", note="a citation needs source.file")
-        return out
+    src = entry["source"]
     name = src["file"]
-    out["source"] = name
     page, first = src.get("page"), src.get("first_page", 1)
-    for v in (page, first):
-        if v is not None and (not isinstance(v, int) or isinstance(v, bool)):
-            out.update(reason="invalid_quotation", note="page and first_page must be whole numbers")
-            return out
-    out["page"] = page
-    in_cache = ".receipts" in re.split(r"[\/]+", name)
+    out.update(source=name, page=page)
+    in_cache = ".receipts" in re.split(r"[\\/]+", name)
     if not name.lower().endswith(QUOTE_SOURCES) or in_cache:
         out.update(reason="source_unsupported",
                    note="the script's own cache is not a source" if in_cache else
                    "a quotation source must be a .txt or .md file (convert a PDF to text first)")
         return out
+    parts, ellipsis, bracket = _quote_parts(q.text)
+    if not parts or any(rx is None or size < QUOTE_PART_MIN for rx, size, _ in parts):
+        out.update(reason="segment_too_short",
+                   note=f"each part needs at least {QUOTE_PART_MIN} characters that are not spaces, outside square brackets")
+        return out
     path = name if os.path.isabs(name) else os.path.join(base, name)
     raw = _read_text(path)
-    source, pages, n_pages = _qnorm_source(raw, name.lower().endswith(".md"))
+    markdown = name.lower().endswith(".md")
+    forms = [_qnorm_source(raw, markdown), _qnorm_source(raw, markdown, keep_hyphen=True)]
+    n_pages = forms[0][2]
     index = None
     if page is not None:
-        if n_pages == 1:
+        if raw.count("\f") == 0:
             out.update(reason="no_pages", note=f"{name} has no page breaks")
             return out
         index = page - first + 1
         if not 1 <= index <= n_pages:
-            out.update(reason="page_out_of_range",
-                       note=f"{name} has pages {first} to {first + n_pages - 1}")
+            out.update(reason="page_out_of_range", note=f"{name} has pages {first} to {first + n_pages - 1}")
             return out
-    parts, ellipsis, bracket = _quote_parts(q.text)
-    if not parts:
-        out.update(reason="invalid_quotation", note="the quotation has no words")
-        return out
-    if ellipsis and any(size < QUOTE_PART_MIN for _, size in parts):
-        out.update(reason="segment_too_short",
-                   note=f"each part of an ellipsis needs at least {QUOTE_PART_MIN} characters that are not spaces")
-        return out
     notes = (["ellipsis"] if ellipsis else []) + (["editor's brackets"] if bracket else [])
-    on_page = None if index is None else (lambda pos: pages[pos] == index)
-    hit = next(_find_chain(parts, source, on_page), None)
-    if hit:
-        if not _same_case(q.text, raw, name.lower().endswith(".md")):
-            notes.append("case differs")
-        out.update(verdict="verified", reason="match", note="; ".join(notes))
-        return out
+    lead = parts[0][2]
+
+    def on_page(pages):
+        if index is None:
+            return None
+        if lead:   # a leading insertion stands for up to QUOTE_BRACKET characters before the first word
+            return lambda pos: index in pages[max(0, pos - QUOTE_BRACKET):pos + 1]
+        return lambda pos: pages[pos] == index
+
+    for source, pages, _ in forms:
+        if next(_find_chains(parts, source, on_page(pages)), None):
+            if not _same_case(q.text, raw, markdown):
+                notes.append("case differs")
+            out.update(verdict="verified", reason="match", note="; ".join(notes))
+            return out
     if index is not None:
-        elsewhere = sorted({pages[s] for s, _ in _find_chain(parts, source)})
+        elsewhere = sorted({pages[s] for source, pages, _ in forms for s, _ in _find_chains(parts, source)})
         if elsewhere:
             shown = ", ".join(str(p + first - 1) for p in elsewhere)
             out.update(verdict="wrong", reason="page_mismatch", note=f"the words are on page {shown}")
             return out
     out.update(verdict="wrong", reason="not_in_source", note="; ".join(notes))
-    near = _closest(q.text, source)
+    near = _closest(q.text, forms[0][0])
     if near:
         out["closest"] = near
     return out
@@ -1854,13 +1881,14 @@ def judge_quotation(entry: dict, q: Quotation, base: str) -> dict:
 
 def _same_case(text: str, raw: str, markdown: bool) -> bool:
     """Whether the quotation is in the source with the same case too. Only for the note `case differs`."""
-    raw = _prepare_source(raw, markdown)
-    source = re.sub(r"\s+", " ", unicodedata.normalize("NFKC", raw).translate(_QMARK))
-    norm = re.sub(r"\s+", " ", unicodedata.normalize("NFKC", text).translate(_QMARK)).strip().strip(QUOTE_EDGE + " ")
-    pieces = [p.strip(QUOTE_EDGE + " ") for p in ELLIPSIS_RE.split(norm) if p.strip(QUOTE_EDGE + " ")]
-    parts = [(re.compile((".{0,%d}" % QUOTE_BRACKET).join(re.escape(c) for c in BRACKET_RE.split(p))), 0)
-             for p in pieces]
-    return bool(parts) and next(_find_chain(parts, source), None) is not None
+    parts, _, _ = _quote_parts(text, fold=False)
+    if not parts or any(rx is None for rx, _, _ in parts):
+        return False
+    for keep in (False, True):
+        source, _, _ = _qnorm_source(raw, markdown, fold=False, keep_hyphen=keep)
+        if next(_find_chains(parts, source), None):
+            return True
+    return False
 
 
 def _bind_quotation(entry: dict, lines, quotations, terms):
@@ -1868,6 +1896,20 @@ def _bind_quotation(entry: dict, lines, quotations, terms):
     if (not isinstance(line, int) or isinstance(line, bool) or not isinstance(text, str) or not text.strip()
             or not isinstance(entry.get("id"), str)):
         raise LocatorError("invalid_quotation", "id, line and text are required")
+    kind = entry.get("kind", "citation")
+    if kind == "no_source":
+        if not isinstance(entry.get("reason"), str) or not entry["reason"].strip():
+            raise LocatorError("invalid_quotation", "a no_source entry needs a reason")
+    elif kind == "citation":
+        src = entry.get("source")
+        if not isinstance(src, dict) or not isinstance(src.get("file"), str) or not src["file"]:
+            raise LocatorError("invalid_quotation", "a citation needs source.file")
+        for key in ("page", "first_page"):
+            v = src.get(key)
+            if v is not None and (not isinstance(v, int) or isinstance(v, bool)):
+                raise LocatorError("invalid_quotation", f"source.{key} must be a whole number")
+    else:
+        raise LocatorError("invalid_quotation", "kind must be citation or no_source")
     if not 1 <= line <= len(lines):
         raise LocatorError("quotation_not_on_line", f"the document has no line {line}")
     occ = entry.get("occurrence", 1)
@@ -1878,6 +1920,15 @@ def _bind_quotation(entry: dict, lines, quotations, terms):
         if len(hits) >= occ:
             return hits[occ - 1], was_term
     raise LocatorError("quotation_not_on_line", f"line {line} has no quotation with that text")
+
+
+def _outside_insertions(q: Quotation, tok) -> bool:
+    """Whether a number token stands in the compared words of a quotation: between its marks, and not inside an
+    editor's insertion or an ellipsis."""
+    if not (q.line == tok.line and q.start <= tok.start and tok.end <= q.end):
+        return False
+    a, b = tok.start - q.start, tok.end - q.start
+    return not any(x < b and a < y for x, y in (m.span() for m in RAW_SKIP_RE.finditer(q.text)))
 
 
 # --------------------------------------------------------------------------- check
@@ -1969,9 +2020,12 @@ def run_check(plan_path: str, mode: str = "default", doc_override: str = None, e
         if q.claim is not None:
             row.update(verdict="unverifiable", reason="duplicate_claim", source="", page=None,
                        note=f"quotation entry {q.claim} already covers this quotation", counted=False)
-        else:
-            q.claim = entry["id"]
-            row.update(judge_quotation(entry, q, base))
+            quotes_out.append(row)
+            # a number claim that names the second entry takes the verdict of the quotation, held by the first
+            quote_rows[entry["id"]] = quote_rows[q.claim]
+            continue
+        q.claim = entry["id"]
+        row.update(judge_quotation(entry, q, base))
         quotes_out.append(row)
         quote_rows[entry["id"]] = (row, q)
     for claim in plan["claims"]:
@@ -2002,9 +2056,10 @@ def run_check(plan_path: str, mode: str = "default", doc_override: str = None, e
                                 "note": "quotation must name a quotation entry of this plan that binds"})
                 continue
             qrow, q = holder
-            if not (q.line == tok.line and q.start <= tok.start and tok.end <= q.end):
+            if not _outside_insertions(q, tok):
                 unbound.append({"id": claim["id"], "reason": "not_inside_quotation",
-                                "note": f"the number is not between the marks of quotation {q.claim or qrow['id']}"})
+                                "note": f"the number is not among the compared words of quotation {qrow['id']} "
+                                        "(outside its marks, or inside an editor's insertion or an ellipsis)"})
                 continue
         if was_skipped:
             skipped.remove(tok)

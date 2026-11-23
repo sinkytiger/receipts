@@ -24,7 +24,7 @@ import sys
 import unicodedata
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-VERSION = "e6-generator-1"
+VERSION = "e6-generator-2"
 SEEDS = {"dev": 20261124, "heldout": 20261125}
 NOTES = {"dev": 20, "heldout": 40}
 SOURCES = {"dev": {"ko": ("ko_constitution.txt", "대한민국헌법"), "en": ("us_constitution.txt", "the Constitution")},
@@ -51,6 +51,7 @@ _MAP = str.maketrans({"“": '"', "”": '"', "„": '"', "‟": '"', "«": '"',
                       "』": '"', "‘": "'", "’": "'", "‚": "'", "‛": "'", "‐": "-", "‑": "-", "‒": "-", "–": "-",
                       "—": "-", "―": "-"})
 EDGE = ".,;:!?。、，．；：！？"
+MARK_CHARS = set('“”"「」『』‘’\'[]…')
 
 
 def norm(text):
@@ -127,8 +128,9 @@ class Source:
         self.text, self.split_words, self.n_pages = layout(paragraphs, lang, rng)
         self.norm, self.pages, _ = norm_source(self.text)
         self.paragraphs = [p for p in paragraphs if len(p.split()) >= 12]
-        self.vocab = sorted({w.strip(EDGE + "()[]“”\"'") for p in paragraphs for w in p.split()
-                             if len(w.strip(EDGE + "()[]“”\"'")) >= 2 and not any(c.isdigit() for c in w)})
+        self.vocab = sorted({w.strip(EDGE + "()[]") for p in paragraphs for w in p.split()
+                             if len(w.strip(EDGE + "()[]")) >= 2 and not any(c.isdigit() for c in w)
+                             and not any(c in MARK_CHARS for c in w)})
 
     def page_of(self, pos):
         return self.pages[pos] + self.first_page - 1
@@ -165,7 +167,7 @@ def make_quote(src, form, rng):
         for _ in range(200):
             w = rng.choice(src.split_words) if src.split_words else None
             text, pos = src.unique_span(rng, need=lambda t: w is not None and w in t.split())
-            if text:
+            if text and (w[:3] + "-\n") in src.text and crosses_line(text, src):
                 return text, src.page_of(pos), "hyphen"
     if form == "line_break":
         for _ in range(200):
@@ -273,10 +275,17 @@ def wrap(text, mark):
             "double_straight": f'"{text}"'}[mark]
 
 
+DATE_LIKE = re.compile(r"\d{4}\s?[-./]\s?\d{1,2}\s?[-./]\s?\d{1,2}\.?|\d+\s?[년월일]")
+NUMBER = re.compile(r"(?<![\w.,])\d{1,3}(?:,\d{3})+(?:\.\d+)?(?![\d.,]\d)|(?<![\w.,])\d+(?:\.\d+)?(?![\d.,]\d)")
+
+
 def numbers_in(text):
-    """Numbers inside a quotation that get an in_quote claim. Dates and years (1951년 7월 12일) are left out:
-    the script skips them, and a date is one token however many numbers it holds."""
-    return [m.group(0) for m in re.finditer(r"(?<![\d제.,])\d+(?![\d])(?!\s?[년월일])", text)]
+    """Numbers inside a quotation that get an in_quote claim: whole numbers (1,000, 1.5, 30), each one token.
+    Left out: dates and years (1951년 7월 12일, 2014. 7. 1.), which the script skips as one token; a number glued
+    to letters before it (제3조, A1); and one inside an editor's insertion."""
+    masked = DATE_LIKE.sub(lambda m: " " * len(m.group(0)), text)
+    masked = re.sub(r"\[[^\[\]]*\]", lambda m: " " * len(m.group(0)), masked)
+    return [m.group(0) for m in NUMBER.finditer(masked)]
 
 
 def make_note(i, sources, rng, kinds_due):

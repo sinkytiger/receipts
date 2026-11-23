@@ -146,11 +146,11 @@ A cell can be an amount in the financial statements of a periodic report a Korea
 ]
 ```
 
-- `text` is the quotation exactly as written between the marks. The script compares the words with the file: case, quotation mark styles, dashes, line breaks and a word split with a hyphen at a line end do not matter; any other difference does. An ellipsis (`...`, `…`, `[…]`) may skip at most 2,000 characters, and text in square brackets stands for up to 40 characters of the source.
-- `source.file` must be a `.txt` or `.md` file. Convert a PDF first: `pdftotext -layout paper.pdf paper.txt` keeps its page breaks. `page` is the page the document cites; if the file's first page is printed with another number, give it as `first_page`.
+- `text` is the quotation exactly as written between the marks. The script compares the words with the file: case, quotation mark styles, dashes, line breaks and a word split with a hyphen at a line end do not matter; any other difference does. An ellipsis (`...`, `…`, `⋯`, `[…]`) may skip at most 2,000 characters, and text in square brackets stands for up to 40 characters of the source and is never compared. A number inside square brackets is the editor's, not the source's: give it a claim of the usual kind, not `in_quote`.
+- `source.file` must be a `.txt` or `.md` file. Convert a PDF first: `pdftotext paper.pdf paper.txt` keeps its page breaks (without `-layout`, which mixes the columns of a two-column page). `page` is the page the document cites; if the file's first page is printed with another number, give it as `first_page`.
 - A translation, a quotation from a call or a speech without a transcript, or one whose source the user did not give: `"kind": "no_source"` with the reason. Never point a quotation at a file that does not hold it.
 - A number inside a quotation is still a number. When it is part of the quoted words, give it a claim `{"kind": "in_quote", "quotation": "q1"}` with the usual `line`, `quote` and `number`. It takes the verdict of the quotation.
-- A `wrong` quotation is reported with the closest passage the script found. Report it as it is: do not change the plan to make the words match.
+- A `wrong` quotation is reported with the closest passage the script found, when the source has one at least half alike. Report it as it is: do not change the plan to make the words match.
 
 ### Things that go wrong
 
@@ -182,7 +182,7 @@ Then:
 - every multiplier you declared and where it came from. Mark the ones the source does not state as assumptions;
 - if EDGAR was used: the fetch date the receipt shows, and every `accession` or `version` you chose and why;
 - if DART was used: the fetch date and the receipt numbers the receipt shows, and every `fs` you assumed because the document did not say.
-- every `wrong` quotation with the closest passage the receipt shows, every quotation marked `no_source` and why, and every `uncovered` quotation.
+- every `wrong` quotation with the closest passage the receipt shows (if any), every quotation marked `no_source` and why, and every `uncovered` quotation.
 
 What the check does not cover, in one or two lines: numbers written as words ("five years", "두 자릿수"), the skipped tokens the scan listed (dates, years, code), claims that are neither numbers nor quotations (paraphrases, rules, "all" or "none"), and whether the sources themselves are right.
 

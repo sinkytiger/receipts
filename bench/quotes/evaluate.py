@@ -73,9 +73,10 @@ def main(argv=None):
         print(f"error: no notes in {base}: run bench/quotes/generate.py{' --held-out' if args.held_out else ''} first",
               file=sys.stderr)
         return 2
-    tally = {k: 0 for k in ("planted", "planted_verified", "planted_wrong", "planted_other", "correct", "correct_wrong",
-                            "correct_verified", "correct_other", "placed", "found", "terms", "terms_counted",
-                            "in_quote", "in_quote_same", "removed", "removed_listed", "no_source", "no_source_ok")}
+    tally = {k: 0 for k in ("planted", "planted_verified", "planted_wrong", "planted_unverifiable", "planted_other",
+                            "correct", "correct_wrong", "correct_verified", "correct_unverifiable", "correct_other",
+                            "placed", "found", "terms", "terms_counted", "in_quote", "in_quote_same", "removed",
+                            "removed_listed", "no_source", "no_source_ok", "runs_not_answered")}
     failures, by_kind, by_form = [], {}, {}
     work = tempfile.mkdtemp(prefix="e6-")
     for d in manifest["docs"]:
@@ -93,28 +94,31 @@ def main(argv=None):
         code, res, err = check(os.path.join(folder, "plan.json"), os.path.join(work, d["doc"]), args.tool)
         if res is None:
             failures.append({"doc": d["doc"], "plan": "gold", "exit": code, "error": err[:300]})
-            continue
+            tally["runs_not_answered"] += 1
+            res = {}
         verdicts = {r["id"]: r for r in res.get("quotations", [])}
         claims = {c["id"]: c for c in res.get("claims", [])}
         for g in gold["quotations"]:
             v = verdicts.get(g["id"], {}).get("verdict", "missing")
             if g["expected"] == "wrong":
                 tally["planted"] += 1
-                key = "planted_verified" if v == "verified" else "planted_wrong" if v == "wrong" else "planted_other"
+                key = {"verified": "planted_verified", "wrong": "planted_wrong",
+                       "unverifiable": "planted_unverifiable"}.get(v, "planted_other")
                 tally[key] += 1
                 k = by_kind.setdefault(g["kind"], {"n": 0, "wrong": 0})
                 k["n"] += 1
                 k["wrong"] += v == "wrong"
             elif g["expected"] == "verified":
                 tally["correct"] += 1
-                key = "correct_wrong" if v == "wrong" else "correct_verified" if v == "verified" else "correct_other"
+                key = {"verified": "correct_verified", "wrong": "correct_wrong",
+                       "unverifiable": "correct_unverifiable"}.get(v, "correct_other")
                 tally[key] += 1
                 f = by_form.setdefault(g["kind"], {"n": 0, "verified": 0})
                 f["n"] += 1
                 f["verified"] += v == "verified"
             else:
                 tally["no_source"] += 1
-                tally["no_source_ok"] += v == "unverifiable" and verdicts[g["id"]]["reason"] == "declared_no_source"
+                tally["no_source_ok"] += v == "unverifiable" and verdicts.get(g["id"], {}).get("reason") == "declared_no_source"
             if v != g["expected"]:
                 failures.append({"doc": d["doc"], "id": g["id"], "expected": g["expected"], "got": v,
                                  "reason": verdicts.get(g["id"], {}).get("reason"), "kind": g["kind"], "text": g["text"]})
@@ -126,6 +130,9 @@ def main(argv=None):
                     failures.append({"doc": d["doc"], "id": cid, "in_quote": True, "quotation": g["id"],
                                      "got": claims.get(cid, {}).get("verdict")})
         code, res, err = check(os.path.join(folder, "plan_cover.json"), os.path.join(work, d["doc"] + "-cover"), args.tool)
+        if res is None:
+            failures.append({"doc": d["doc"], "plan": "cover", "exit": code, "error": err[:300]})
+            tally["runs_not_answered"] += 1
         listed = {(u["line"], u["text"]) for u in (res or {}).get("quotations_uncovered", [])}
         for g in gold["quotations"]:
             if g["id"] in gold["removed"]:
@@ -145,20 +152,25 @@ def main(argv=None):
             failures.append({"case": c["case"], "exit": code, "error": err[:200]})
     t = tally
     measures = [
-        ("1", "planted quotations judged verified", t["planted_verified"], t["planted"], "== 0", t["planted_verified"] == 0),
-        ("2", "correct quotations judged wrong", t["correct_wrong"], t["correct"], "== 0", t["correct_wrong"] == 0),
+        ("1", "planted quotations judged verified", t["planted_verified"], t["planted"], "== 0",
+         t["planted"] > 0 and t["planted_verified"] == 0),
+        ("2", "correct quotations judged wrong", t["correct_wrong"], t["correct"], "== 0",
+         t["correct"] > 0 and t["correct_wrong"] == 0),
         ("3", "planted quotations judged wrong (rest unverifiable)", t["planted_wrong"], t["planted"], ">= 98%",
-         t["planted"] and t["planted_wrong"] / t["planted"] >= 0.98 and t["planted_verified"] == 0),
+         t["planted"] > 0 and t["planted_wrong"] / t["planted"] >= 0.98
+         and t["planted_wrong"] + t["planted_unverifiable"] == t["planted"]),
         ("4", "correct quotations judged verified (rest unverifiable)", t["correct_verified"], t["correct"], ">= 98%",
-         t["correct"] and t["correct_verified"] / t["correct"] >= 0.98 and t["correct_wrong"] == 0),
+         t["correct"] > 0 and t["correct_verified"] / t["correct"] >= 0.98
+         and t["correct_verified"] + t["correct_unverifiable"] == t["correct"]),
         ("5", "placed quotations found by scan; short terms counted as quotations", t["found"], t["placed"],
          ">= 99%, terms 0", t["placed"] and t["found"] / t["placed"] >= 0.99 and t["terms_counted"] == 0),
         ("6", "abstention cases with the expected reason, stop cases with exit code 2",
-         sum(c["ok"] for c in case_results), len(case_results), "100%", all(c["ok"] for c in case_results)),
+         sum(c["ok"] for c in case_results), len(case_results), "100%",
+         len(case_results) > 0 and all(c["ok"] for c in case_results)),
         ("7", "in_quote claims with the verdict of their quotation", t["in_quote_same"], t["in_quote"], "100%",
-         t["in_quote_same"] == t["in_quote"]),
+         t["in_quote"] > 0 and t["in_quote_same"] == t["in_quote"]),
         ("8", "removed quotations listed as uncovered", t["removed_listed"], t["removed"], "100%",
-         t["removed_listed"] == t["removed"]),
+         t["removed"] > 0 and t["removed_listed"] == t["removed"]),
     ]
     now = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     commit, dirty = git("rev-parse", "--short", "HEAD"), bool(git("status", "--porcelain"))
@@ -186,7 +198,9 @@ def main(argv=None):
                             "measures": {m["id"]: [m["num"], m["den"]] for m in result["measures"]}}) + "\n")
     print("\n".join(lines[2:12]))
     print("results:", stem + ".json")
-    return 0 if all(m["pass"] for m in result["measures"]) else 1
+    if t["runs_not_answered"]:
+        print(f"{t['runs_not_answered']} plan(s) the script did not answer: the run does not pass", file=sys.stderr)
+    return 0 if all(m["pass"] for m in result["measures"]) and not t["runs_not_answered"] else 1
 
 
 if __name__ == "__main__":
