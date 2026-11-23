@@ -391,7 +391,7 @@ A quotation is text that the document puts between quotation marks, or on a bloc
 
 ### What counts as a quotation
 
-- Text between a pair of marks on one line: `“…”`, `"…"` (straight marks are paired in order: the first with the second, the third with the fourth), `「…」` and `『…』`. Single marks (`‘…’`, `'…'`) are not read: in English they are also apostrophes.
+- Text between a pair of marks on one line: `“…”`, `"…"` (straight marks are paired in order: the first with the second, the third with the fourth), `「…」` and `『…』`. A pair inside a pair of the same marks, or inside another quotation, is part of the outer quotation. Single marks (`‘…’`, `'…'`) are not read: in English they are also apostrophes.
 - A block quote line: a line that starts with `>` in Markdown. The text after `> ` is one quotation, and quotation marks inside it do not make further quotations.
 - Nothing inside fenced or inline code.
 - A quotation counts only if it holds at least three words (runs of characters between spaces) or at least 12 characters that are not spaces. A shorter one is a `term` (`"확인됨"`, `"net income"`): `scan` lists it under `terms`, and it is not counted unless the plan names it.
@@ -439,7 +439,7 @@ Both the quotation and the source are first put in the same form:
 4. Quotation marks `“ ” „ ‟ « » 「 」 『 』` become `"`, and `‘ ’ ‚ ‛` become `'`. Dashes `‐ ‑ ‒ – — ―` become `-`.
 5. Every run of white space, line breaks included, becomes one space.
 6. Upper and lower case are not told apart.
-7. Punctuation at the very start or end of the quotation (`. , ; : ! ?` and the same in full width) is dropped.
+7. Punctuation at the very start or end of the quotation, and of each part of an ellipsis (`. , ; : ! ?` and the same in full width), is dropped.
 
 Then:
 
@@ -466,7 +466,7 @@ A missing or unreadable source file stops the run (exit code 2), as for numbers.
 
 ### Output
 
-`receipts.json` gets `quotation_counts` (`quotations`, `verified`, `wrong`, `unverifiable`, `uncovered`), `quotations` (one row per plan entry, with `line`, `text`, `verdict`, `reason`, `source`, `page`, `note`, and `closest` for `not_in_source`) and `quotations_uncovered`. When the document has a quotation or the plan names one, the Markdown receipt has a second first line, `N quotations / … verified / … wrong / … unverifiable / … uncovered`, and a table for each verdict. A document without quotations gets the receipt it got before.
+`receipts.json` gets `quotation_counts` (`quotations`, `verified`, `wrong`, `unverifiable`, `uncovered`), `quotations` (one row per plan entry, with `line`, `start`, `end`, `text`, `verdict`, `reason`, `source`, `page`, `note`, and `closest` for `not_in_source`: the passage and its similarity), `quotations_uncovered` and `terms` (how many short terms were not counted). When the document has a quotation or the plan names one, the Markdown receipt has a second first line, `N quotations / … verified / … wrong / … unverifiable / … uncovered`, and a table for each verdict. A document without quotations gets the receipt it got before.
 
 A `wrong` quotation sets exit code 1, as a `wrong` number does. With `--strict`, an `unverifiable` or `uncovered` quotation does too.
 

@@ -12,9 +12,9 @@ The script is `scripts/receipts.py` in this skill's folder. It needs only Python
 ## Steps
 
 1. **Get the document into a text file.** The script reads `.md` or `.txt`. If the numbers are in a chat answer, a Word file or a PDF, save the text to a file first. Line numbers refer to that file.
-2. **Scan.** `python <skill>/scripts/receipts.py scan report.md` prints every number with its line. This list is the denominator. It also shows what was skipped (dates, years, versions, list markers) and why.
+2. **Scan.** `python <skill>/scripts/receipts.py scan report.md` prints every number with its line, and every quotation. These lists are the denominator. It also shows what was skipped (dates, years, versions, list markers) and why.
 3. **Find the sources and their units.** Use the files the user gave you or named. Do not guess a source and do not look one up on the web. There are two outside sources: SEC EDGAR, for figures a US-listed company reported in its filings, and Korea's DART, for the financial statements in a Korean company's periodic reports (see "SEC filings" and "Korean filings" below). A number with no source is `no_source`. Note what each source says about its own units: a column name such as `usd_thousands`, a note field, a header line, or what the user told you.
-4. **Write `claims.json`** in the document's folder: one claim for every number in the scan list. The format is below.
+4. **Write `claims.json`** in the document's folder: one claim for every number in the scan list, and one entry for every quotation (see "Quotations"). The format is below.
 5. **Check.** `python <skill>/scripts/receipts.py check claims.json` prints the receipts and writes `receipts.json` and `receipts.md`. Exit code 0 means no number is wrong, 1 means at least one is wrong, 2 means the run stopped (a file or a filing service could not be read, or the plan is not valid).
 6. **Repair the plan, never the verdict.** Fix your own mistakes and rerun: a claim listed under "claims that point at nothing" (the quote is not verbatim, or the line is off), a locator that matched no cell or several, a `multiplier` you left out although the source states its unit, a number still `uncovered`. When a number comes back `wrong`, check once that the locator points at what the sentence talks about and that the units follow the source. If they do, the number is wrong. Never choose a locator, formula, `multiplier` or `direction` because it makes the written number match.
 7. **Report** as described at the end.
@@ -135,6 +135,23 @@ A cell can be an amount in the financial statements of a periodic report a Korea
 - The statement of changes in equity, notes, segment figures, preliminary earnings (잠정실적) and years before 2015 are not in this data: check them against a file, or mark them `no_source`.
 - A report filed or amended after the fetch date on the receipt is not in the cache. Add `--refresh` to `check` to fetch again.
 
+### Quotations
+
+`scan` also lists the document's quotations: text between `“ ”`, `" "`, `「 」` or `『 』` on one line, and block quote lines (`> `). A passage of fewer than three words and fewer than 12 characters is a `term` and is not counted. The script checks that the quoted words are in a source file. Write one entry per quotation in a `quotations` list beside `claims`:
+
+```json
+"quotations": [
+  {"id": "q1", "line": 7, "text": "모든 권력은 국민으로부터 나온다", "source": {"file": "constitution.txt", "page": 3}},
+  {"id": "q2", "line": 9, "text": "we expect margins to recover", "kind": "no_source", "reason": "said in a call, no transcript"}
+]
+```
+
+- `text` is the quotation exactly as written between the marks. The script compares the words with the file: case, quotation mark styles, dashes, line breaks and a word split with a hyphen at a line end do not matter; any other difference does. An ellipsis (`...`, `…`, `[…]`) may skip at most 2,000 characters, and text in square brackets stands for up to 40 characters of the source.
+- `source.file` must be a `.txt` or `.md` file. Convert a PDF first: `pdftotext -layout paper.pdf paper.txt` keeps its page breaks. `page` is the page the document cites; if the file's first page is printed with another number, give it as `first_page`.
+- A translation, a quotation from a call or a speech without a transcript, or one whose source the user did not give: `"kind": "no_source"` with the reason. Never point a quotation at a file that does not hold it.
+- A number inside a quotation is still a number. When it is part of the quoted words, give it a claim `{"kind": "in_quote", "quotation": "q1"}` with the usual `line`, `quote` and `number`. It takes the verdict of the quotation.
+- A `wrong` quotation is reported with the closest passage the script found. Report it as it is: do not change the plan to make the words match.
+
 ### Things that go wrong
 
 - **Units of the source.** If the source is in thousands or millions, add `"multiplier": 1000` (or `1000000`) to every locator that reads such a column, inside formulas too. It works on `where` selectors as well. If the document writes a percent and the source cell holds a fraction (`0.244` for 24.4%), add `"multiplier": 100`. A percent change or share of two values in the same unit needs none.
@@ -149,10 +166,11 @@ The full rules (how written numbers are read, rounding, scan rules, output files
 
 ## Report
 
-Start with the counts line the script printed, unchanged:
+Start with the counts line the script printed, unchanged, and the quotations line under it when there is one:
 
 ```
 41 numbers / 33 verified / 3 wrong / 2 unverifiable / 3 uncovered
+6 quotations / 5 verified / 1 wrong / 0 unverifiable / 0 uncovered
 ```
 
 Then:
@@ -164,8 +182,9 @@ Then:
 - every multiplier you declared and where it came from. Mark the ones the source does not state as assumptions;
 - if EDGAR was used: the fetch date the receipt shows, and every `accession` or `version` you chose and why;
 - if DART was used: the fetch date and the receipt numbers the receipt shows, and every `fs` you assumed because the document did not say.
+- every `wrong` quotation with the closest passage the receipt shows, every quotation marked `no_source` and why, and every `uncovered` quotation.
 
-What the check does not cover, in one or two lines: numbers written as words ("five years", "두 자릿수"), the skipped tokens the scan listed (dates, years, code), claims that are not numbers, and whether the sources themselves are right.
+What the check does not cover, in one or two lines: numbers written as words ("five years", "두 자릿수"), the skipped tokens the scan listed (dates, years, code), claims that are neither numbers nor quotations (paraphrases, rules, "all" or "none"), and whether the sources themselves are right.
 
 Wording:
 

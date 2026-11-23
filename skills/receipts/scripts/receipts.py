@@ -17,6 +17,7 @@ import os
 import re
 import sys
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -27,7 +28,7 @@ from decimal import Decimal, InvalidOperation, ROUND_DOWN, ROUND_HALF_EVEN, ROUN
 
 getcontext().prec = 60
 
-VERSION = "0.2.1"
+VERSION = "0.3.0.dev0"
 
 
 class StopError(Exception):
@@ -1614,6 +1615,271 @@ def judge(claim: dict, tok: Token, line_text: str, base: str, mode: str) -> dict
     return out
 
 
+# --------------------------------------------------------------------------- quotations (contract section 10)
+
+QUOTE_PAIRS = (("“", "”", "double"), ("「", "」", "corner"), ("『", "』", "white_corner"))
+QUOTE_MIN_WORDS, QUOTE_MIN_CHARS = 3, 12
+QUOTE_GAP = 2000            # an ellipsis may skip at most this many characters of the source
+QUOTE_BRACKET = 40          # an editor's insertion stands for up to this many characters
+QUOTE_PART_MIN = 6          # characters that are not spaces, in each part of an ellipsis
+QUOTE_SOURCES = (".txt", ".md")
+QUOTE_EDGE = ".,;:!?。、，．；：！？"
+_QMARK = str.maketrans({"“": '"', "”": '"', "„": '"', "‟": '"', "«": '"', "»": '"', "「": '"', "」": '"', "『": '"',
+                        "』": '"', "‘": "'", "’": "'", "‚": "'", "‛": "'", "‐": "-", "‑": "-", "‒": "-", "–": "-",
+                        "—": "-", "―": "-"})
+ELLIPSIS_RE = re.compile(r"\[\s*\.{3,}\s*\]|\(\s*\.{3,}\s*\)|\.{3,}")
+BRACKET_RE = re.compile(r"\[[^\[\]]*\]")
+
+
+class Quotation:
+    __slots__ = ("line", "start", "end", "text", "form", "claim")
+
+    def __init__(self, line, start, end, text, form):
+        self.line, self.start, self.end, self.text, self.form = line, start, end, text, form
+        self.claim = None
+
+    def as_dict(self):
+        return {"line": self.line, "start": self.start, "end": self.end, "text": self.text, "form": self.form}
+
+
+def _code_spans(line: str):
+    return [m.span() for m in re.finditer(r"`[^`]+`", line)]
+
+
+def scan_quotations(lines):
+    """Return (quotations, terms): the quoted passages of a document, by the rules of section 10."""
+    quotations, terms = [], []
+    in_code = False
+    for i, line in enumerate(lines, start=1):
+        if FENCE_RE.match(line):
+            in_code = not in_code
+            continue
+        if in_code:
+            continue
+        found = []
+        block = re.match(r"^\s*>\s?", line)
+        if block:
+            text = line[block.end():]
+            a = block.end() + (len(text) - len(text.lstrip()))
+            b = block.end() + len(text.rstrip())
+            if b > a:
+                found.append((a, b, "block"))
+        else:
+            code = _code_spans(line)
+
+            def in_code_span(pos):
+                return any(x <= pos < y for x, y in code)
+
+            for left, right, form in QUOTE_PAIRS:
+                opened = []          # a pair inside a pair of the same marks belongs to the outer one
+                for k, ch in enumerate(line):
+                    if in_code_span(k):
+                        continue
+                    if ch == left:
+                        opened.append(k)
+                    elif ch == right and opened:
+                        a = opened.pop()
+                        if not opened:
+                            found.append((a + 1, k, form))
+            straight = [k for k, ch in enumerate(line) if ch == '"' and not in_code_span(k)]
+            for k in range(0, len(straight) - 1, 2):
+                found.append((straight[k] + 1, straight[k + 1], "double"))
+            # a passage inside another one (a quotation within a quotation) is part of the outer one
+            found = [f for f in found if not any(o != f and o[0] <= f[0] and f[1] <= o[1] for o in found)]
+        for a, b, form in sorted(found):
+            raw = line[a:b]
+            text = raw.strip()
+            if not text:
+                continue
+            a += len(raw) - len(raw.lstrip())
+            b = a + len(text)
+            q = Quotation(i, a, b, text, form)
+            words, chars = len(text.split()), len(re.sub(r"\s", "", text))
+            (quotations if words >= QUOTE_MIN_WORDS or chars >= QUOTE_MIN_CHARS else terms).append(q)
+    return quotations, terms
+
+
+def _qchars(text: str) -> str:
+    text = unicodedata.normalize("NFKC", text).translate(_QMARK)
+    return "".join(ch.lower() if len(ch.lower()) == 1 else ch for ch in text)
+
+
+def _prepare_source(raw: str, markdown: bool) -> str:
+    """Steps 2 and 3 of section 10: Markdown marks out, and a word split at a line end joined again."""
+    if markdown:
+        raw = re.sub(r"(?m)^[ \t]*(?:#{1,6}|>|-)[ \t]+", "", raw).replace("*", "").replace("`", "")
+    return re.sub(r"(?<=[^\W\d_])-[ \t]*\r?\n[ \t]*(?=[^\W\d_])", "", raw)
+
+
+def _qnorm_source(raw: str, markdown: bool):
+    """The source in normal form, with the page of every character. Pages are split at form feeds."""
+    raw = _prepare_source(raw, markdown)
+    out, pages, page = [], [], 1
+    for ch in _qchars(raw):
+        if ch == "\f":
+            page += 1
+            ch = " "
+        if ch.isspace():
+            if out and out[-1] != " ":
+                out.append(" ")
+                pages.append(page)
+            continue
+        out.append(ch)
+        pages.append(page)
+    return "".join(out), pages, page
+
+
+def _qnorm_text(text: str) -> str:
+    return re.sub(r"\s+", " ", _qchars(text)).strip()
+
+
+def _quote_parts(text: str):
+    """The parts of a quotation: split at an ellipsis, each part a regex with an editor's insertion as a gap."""
+    norm = _qnorm_text(text).strip(QUOTE_EDGE + " ")
+    pieces = [p.strip(QUOTE_EDGE + " ") for p in ELLIPSIS_RE.split(norm)]
+    pieces = [p for p in pieces if p]
+    parts, bracket = [], False
+    for p in pieces:
+        literal = BRACKET_RE.sub("", p)
+        chunks = [re.escape(c) for c in BRACKET_RE.split(p)]
+        bracket = bracket or len(chunks) > 1
+        parts.append((re.compile((".{0,%d}" % QUOTE_BRACKET).join(chunks)), len(re.sub(r"\s", "", literal))))
+    return parts, len(pieces) > 1 or bool(ELLIPSIS_RE.search(norm)), bracket
+
+
+def _find_chain(parts, source: str, start_ok=None):
+    """Every way the parts can be found in order, each within QUOTE_GAP of the one before. Yields (start, end)."""
+    first = parts[0][0]
+    for m in first.finditer(source):
+        if start_ok and not start_ok(m.start()):
+            continue
+        end, ok = m.end(), True
+        for rx, _ in parts[1:]:
+            n = rx.search(source, end, min(len(source), end + QUOTE_GAP + 2000))
+            if not n or n.start() - end > QUOTE_GAP:
+                ok = False
+                break
+            end = n.end()
+        if ok:
+            yield m.start(), end
+
+
+def _closest(text: str, source: str):
+    """A help for the reader: the passage of the source most like the quotation, by its first and last words."""
+    import difflib
+    q = BRACKET_RE.sub(" ", ELLIPSIS_RE.sub(" ", _qnorm_text(text))).strip(QUOTE_EDGE + " ")
+    words = q.split()
+    if not words or not source:
+        return None
+    anchors = set()
+    for w in words[:3] + words[-3:]:
+        at = source.find(w)
+        while at >= 0 and len(anchors) < 400:
+            anchors.add(at)
+            at = source.find(w, at + 1)
+    best = (0.0, "")
+    for at in anchors:
+        for a in (at, max(0, at - len(q) + len(words[-1]))):
+            window = source[a:a + len(q) + 10]
+            r = difflib.SequenceMatcher(None, q, window, autojunk=False).ratio()
+            if r > best[0]:
+                best = (r, window)
+    return {"passage": best[1].strip(), "similarity": round(best[0], 2)} if best[0] >= 0.5 else None
+
+
+def judge_quotation(entry: dict, q: Quotation, base: str) -> dict:
+    out = {"verdict": "unverifiable", "reason": "", "source": "", "page": None, "note": ""}
+    if entry.get("kind", "citation") == "no_source":
+        out.update(reason="declared_no_source", note=str(entry.get("reason", "")))
+        return out
+    src = entry.get("source")
+    if entry.get("kind", "citation") != "citation" or not isinstance(src, dict) or not isinstance(src.get("file"), str):
+        out.update(reason="invalid_quotation", note="a citation needs source.file")
+        return out
+    name = src["file"]
+    out["source"] = name
+    page, first = src.get("page"), src.get("first_page", 1)
+    for v in (page, first):
+        if v is not None and (not isinstance(v, int) or isinstance(v, bool)):
+            out.update(reason="invalid_quotation", note="page and first_page must be whole numbers")
+            return out
+    out["page"] = page
+    in_cache = ".receipts" in re.split(r"[\/]+", name)
+    if not name.lower().endswith(QUOTE_SOURCES) or in_cache:
+        out.update(reason="source_unsupported",
+                   note="the script's own cache is not a source" if in_cache else
+                   "a quotation source must be a .txt or .md file (convert a PDF to text first)")
+        return out
+    path = name if os.path.isabs(name) else os.path.join(base, name)
+    raw = _read_text(path)
+    source, pages, n_pages = _qnorm_source(raw, name.lower().endswith(".md"))
+    index = None
+    if page is not None:
+        if n_pages == 1:
+            out.update(reason="no_pages", note=f"{name} has no page breaks")
+            return out
+        index = page - first + 1
+        if not 1 <= index <= n_pages:
+            out.update(reason="page_out_of_range",
+                       note=f"{name} has pages {first} to {first + n_pages - 1}")
+            return out
+    parts, ellipsis, bracket = _quote_parts(q.text)
+    if not parts:
+        out.update(reason="invalid_quotation", note="the quotation has no words")
+        return out
+    if ellipsis and any(size < QUOTE_PART_MIN for _, size in parts):
+        out.update(reason="segment_too_short",
+                   note=f"each part of an ellipsis needs at least {QUOTE_PART_MIN} characters that are not spaces")
+        return out
+    notes = (["ellipsis"] if ellipsis else []) + (["editor's brackets"] if bracket else [])
+    on_page = None if index is None else (lambda pos: pages[pos] == index)
+    hit = next(_find_chain(parts, source, on_page), None)
+    if hit:
+        if not _same_case(q.text, raw, name.lower().endswith(".md")):
+            notes.append("case differs")
+        out.update(verdict="verified", reason="match", note="; ".join(notes))
+        return out
+    if index is not None:
+        elsewhere = sorted({pages[s] for s, _ in _find_chain(parts, source)})
+        if elsewhere:
+            shown = ", ".join(str(p + first - 1) for p in elsewhere)
+            out.update(verdict="wrong", reason="page_mismatch", note=f"the words are on page {shown}")
+            return out
+    out.update(verdict="wrong", reason="not_in_source", note="; ".join(notes))
+    near = _closest(q.text, source)
+    if near:
+        out["closest"] = near
+    return out
+
+
+def _same_case(text: str, raw: str, markdown: bool) -> bool:
+    """Whether the quotation is in the source with the same case too. Only for the note `case differs`."""
+    raw = _prepare_source(raw, markdown)
+    source = re.sub(r"\s+", " ", unicodedata.normalize("NFKC", raw).translate(_QMARK))
+    norm = re.sub(r"\s+", " ", unicodedata.normalize("NFKC", text).translate(_QMARK)).strip().strip(QUOTE_EDGE + " ")
+    pieces = [p.strip(QUOTE_EDGE + " ") for p in ELLIPSIS_RE.split(norm) if p.strip(QUOTE_EDGE + " ")]
+    parts = [(re.compile((".{0,%d}" % QUOTE_BRACKET).join(re.escape(c) for c in BRACKET_RE.split(p))), 0)
+             for p in pieces]
+    return bool(parts) and next(_find_chain(parts, source), None) is not None
+
+
+def _bind_quotation(entry: dict, lines, quotations, terms):
+    line, text = entry.get("line"), entry.get("text")
+    if (not isinstance(line, int) or isinstance(line, bool) or not isinstance(text, str) or not text.strip()
+            or not isinstance(entry.get("id"), str)):
+        raise LocatorError("invalid_quotation", "id, line and text are required")
+    if not 1 <= line <= len(lines):
+        raise LocatorError("quotation_not_on_line", f"the document has no line {line}")
+    occ = entry.get("occurrence", 1)
+    if not isinstance(occ, int) or isinstance(occ, bool) or occ < 1:
+        raise LocatorError("invalid_quotation", "occurrence must be a positive integer")
+    for pool, was_term in ((quotations, False), (terms, True)):
+        hits = [q for q in pool if q.line == line and q.text == text.strip()]
+        if len(hits) >= occ:
+            return hits[occ - 1], was_term
+    raise LocatorError("quotation_not_on_line", f"line {line} has no quotation with that text")
+
+
 # --------------------------------------------------------------------------- check
 
 def _whole_number_places(quote: str, number: str):
@@ -1676,14 +1942,38 @@ def run_check(plan_path: str, mode: str = "default", doc_override: str = None, e
         raise StopError("the plan needs a claims list")
     if not doc_override and not isinstance(plan.get("document"), str):
         raise StopError("the plan needs a document path")
-    ids = [c.get("id") for c in plan["claims"] if isinstance(c, dict)]
-    if len(ids) != len(plan["claims"]) or len(set(map(str, ids))) != len(ids):
-        raise StopError("every claim must be an object with a unique id")
+    plan_quotes = plan.get("quotations", [])
+    if not isinstance(plan_quotes, list):
+        raise StopError("quotations must be a list")
+    entries = plan["claims"] + plan_quotes
+    ids = [c.get("id") for c in entries if isinstance(c, dict)]
+    if len(ids) != len(entries) or len(set(map(str, ids))) != len(ids):
+        raise StopError("every claim and quotation must be an object with a unique id")
     base = os.path.dirname(os.path.abspath(plan_path))
     doc_path = doc_override or os.path.join(base, plan["document"])
     lines = _read_text(doc_path).splitlines()
     numbers, skipped = scan_lines(lines)
+    quotations, terms = scan_quotations(lines)
     claims_out, unbound, labels = [], [], []
+    quotes_out, quote_rows = [], {}
+    for entry in plan_quotes:
+        try:
+            q, was_term = _bind_quotation(entry, lines, quotations, terms)
+        except LocatorError as e:
+            unbound.append({"id": str(entry.get("id")), "reason": e.reason, "note": e.detail})
+            continue
+        if was_term:
+            terms.remove(q)
+            quotations.append(q)
+        row = {"id": entry["id"], "line": q.line, "start": q.start, "end": q.end, "text": q.text}
+        if q.claim is not None:
+            row.update(verdict="unverifiable", reason="duplicate_claim", source="", page=None,
+                       note=f"quotation entry {q.claim} already covers this quotation", counted=False)
+        else:
+            q.claim = entry["id"]
+            row.update(judge_quotation(entry, q, base))
+        quotes_out.append(row)
+        quote_rows[entry["id"]] = (row, q)
     for claim in plan["claims"]:
         try:
             tok, was_skipped = _bind(claim, lines, numbers, skipped)
@@ -1703,6 +1993,19 @@ def run_check(plan_path: str, mode: str = "default", doc_override: str = None, e
                 skipped.append(tok)
             labels.append({"id": claim["id"], "line": tok.line, "start": tok.start, "end": tok.end, "text": tok.text})
             continue
+        holder = None
+        if claim.get("kind") == "in_quote":
+            # a number that is part of the quoted words takes the verdict of its quotation (section 10)
+            holder = quote_rows.get(claim.get("quotation"))
+            if holder is None:
+                unbound.append({"id": claim["id"], "reason": "quotation_unknown",
+                                "note": "quotation must name a quotation entry of this plan that binds"})
+                continue
+            qrow, q = holder
+            if not (q.line == tok.line and q.start <= tok.start and tok.end <= q.end):
+                unbound.append({"id": claim["id"], "reason": "not_inside_quotation",
+                                "note": f"the number is not between the marks of quotation {q.claim or qrow['id']}"})
+                continue
         if was_skipped:
             skipped.remove(tok)
             tok.rule = None
@@ -1712,6 +2015,12 @@ def run_check(plan_path: str, mode: str = "default", doc_override: str = None, e
         if tok.claim is not None:
             row.update(verdict="unverifiable", reason="duplicate_claim", recomputed="", recomputed_raw="",
                        sources=[], note=f"claim {tok.claim} already covers this number", counted=False)
+        elif holder is not None:
+            tok.claim = claim["id"]
+            qrow = holder[0]
+            row.update(verdict=qrow["verdict"], reason="in_quote", recomputed="", recomputed_raw="",
+                       sources=[f"quotation {qrow['id']}" + (f" ({qrow['source']})" if qrow.get("source") else "")],
+                       note=f"the quotation is {qrow['verdict']} ({qrow['reason']})")
         else:
             tok.claim = claim["id"]
             row.update(judge(claim, tok, lines[tok.line - 1], base, mode))
@@ -1754,6 +2063,16 @@ def run_check(plan_path: str, mode: str = "default", doc_override: str = None, e
     res = {"document": plan.get("document") or doc_override, "mode": mode, "counts": counts,
            "truncated": truncated, "skipped": dict(sorted(skip_counts.items())), "claims": claims_out,
            "uncovered": uncovered, "unbound_claims": unbound, "labels": labels, "multipliers": multipliers}
+    if quotations or plan_quotes:
+        qcounts = {"quotations": len(quotations), "verified": 0, "wrong": 0, "unverifiable": 0, "uncovered": 0}
+        for row in quotes_out:
+            if row.get("counted", True):
+                qcounts[row["verdict"]] += 1
+        quotations.sort(key=lambda q: (q.line, q.start))
+        q_uncovered = [q.as_dict() for q in quotations if q.claim is None]
+        qcounts["uncovered"] = len(q_uncovered)
+        res.update(quotation_counts=qcounts, quotations=quotes_out, quotations_uncovered=q_uncovered,
+                   terms=len(terms))
     if _EDGAR["files"]:
         res["edgar"] = {"files": [{"file": f, "fetched": d} for f, d in sorted(_EDGAR["files"].items())]}
         hosts = _edgar_hosts()
@@ -1784,6 +2103,11 @@ def render(res: dict) -> str:
     if res.get("skipped"):
         head += "   (skipped: " + ", ".join(f"{n} {r}" for r, n in res["skipped"].items()) + ")"
     out = [head]
+    qc = res.get("quotation_counts")
+    if qc:
+        out.append(f"{qc['quotations']} quotations / {qc['verified']} verified / {qc['wrong']} wrong / "
+                   f"{qc['unverifiable']} unverifiable / {qc['uncovered']} uncovered"
+                   + (f"   (not counted: {res['terms']} short terms)" if res.get("terms") else ""))
     if res.get("truncated"):
         out.append(f"{res['truncated']} of the verified numbers match only when the source value is cut off, not rounded "
                    "(note: truncated).")
@@ -1805,6 +2129,23 @@ def render(res: dict) -> str:
                 recomputed += f" (exact {_sig(r['recomputed_raw'])})"
             out.append(f"| {r['line']} | {esc(r['quote'])} | {esc(r['text'])} | {esc('; '.join(r['sources']))} "
                        f"| {esc(recomputed)} | {esc(note)} |")
+        out.append("")
+    for verdict in ("wrong", "unverifiable", "verified"):
+        rows = [r for r in res.get("quotations") or [] if r["verdict"] == verdict]
+        if not rows:
+            continue
+        out += [f"### quotations {verdict} ({len(rows)})", "",
+                "| line | quotation | source | page | note |", "|---|---|---|---|---|"]
+        for r in sorted(rows, key=lambda r: (r["line"], r["start"])):
+            note = r["reason"] + (f": {r['note']}" if r.get("note") else "")
+            if r.get("closest"):
+                note += f"; closest passage ({r['closest']['similarity']}): {r['closest']['passage'][:160]}"
+            page = "" if r.get("page") is None else r["page"]
+            out.append(f"| {r['line']} | {esc(r['text'])} | {esc(r.get('source', ''))} | {page} | {esc(note)} |")
+        out.append("")
+    if res.get("quotations_uncovered"):
+        out += [f"### quotations uncovered ({len(res['quotations_uncovered'])})", "", "| line | quotation |", "|---|---|"]
+        out += [f"| {u['line']} | {esc(u['text'])} |" for u in res["quotations_uncovered"]]
         out.append("")
     if res.get("multipliers"):
         out += [f"### multipliers declared by the plan ({len(res['multipliers'])})", "",
@@ -1865,9 +2206,11 @@ def _note_stop(out_dir: str, message: str):
 
 def exit_code(res: dict, strict: bool) -> int:
     c = res["counts"]
-    if c["wrong"]:
+    qc = res.get("quotation_counts") or {}
+    if c["wrong"] or qc.get("wrong"):
         return 1
-    if strict and (c["unverifiable"] or c["uncovered"] or res["unbound_claims"]):
+    if strict and (c["unverifiable"] or c["uncovered"] or res["unbound_claims"]
+                   or qc.get("unverifiable") or qc.get("uncovered")):
         return 1
     return 0
 
@@ -1923,13 +2266,17 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
     try:
         if args.cmd == "scan":
-            numbers, skipped = scan_lines(_read_text(args.document).splitlines())
+            doc_lines = _read_text(args.document).splitlines()
+            numbers, skipped = scan_lines(doc_lines)
             counts = {}
             for t in skipped:
                 counts[t.rule] = counts.get(t.rule, 0) + 1
-            print(json.dumps({"document": args.document, "numbers": [t.as_dict() for t in numbers],
-                              "skipped": dict(sorted(counts.items())),
-                              "skipped_items": [t.as_dict(True) for t in skipped]}, ensure_ascii=False, indent=1))
+            out = {"document": args.document, "numbers": [t.as_dict() for t in numbers],
+                   "skipped": dict(sorted(counts.items())), "skipped_items": [t.as_dict(True) for t in skipped]}
+            quotations, terms = scan_quotations(doc_lines)
+            if quotations or terms:
+                out.update(quotations=[q.as_dict() for q in quotations], terms=[q.as_dict() for q in terms])
+            print(json.dumps(out, ensure_ascii=False, indent=1))
             return 0
         if args.cmd == "report":
             try:
