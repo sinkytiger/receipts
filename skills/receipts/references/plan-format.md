@@ -1,4 +1,4 @@
-# Plan format, rules and outputs (v0.2)
+# Plan format, rules and outputs (v0.3)
 
 This is the contract between the model that writes a plan, the script that checks it, and the benchmark. If the script and this file disagree, this file is right and the script has a bug.
 
@@ -13,6 +13,7 @@ This is the contract between the model that writes a plan, the script that check
 
 - `document` and every source `file` are paths relative to the folder of the plan file.
 - The plan holds locations, never values. Any number typed into a plan is ignored, except inside `row` / `where` filters and `test`.
+- A plan may also hold `quotations`, a list beside `claims` (section 10).
 
 ### Claim fields
 
@@ -23,7 +24,7 @@ This is the contract between the model that writes a plan, the script that check
 | `quote` | yes | A verbatim substring of that single line |
 | `number` | yes | The number as written, a substring of `quote`. It only locates the number, so it may be the bare digits or include the currency symbol, scale and unit. The value is read from the document, not from this string. |
 | `occurrence` | no | 1-based. Which place in `quote` where `number` stands as a whole number. A match inside a longer number (`3` in `2023`) is not a place. Default 1. |
-| `kind` | yes | `lookup`, `derived`, `no_source` or `label` |
+| `kind` | yes | `lookup`, `derived`, `no_source`, `label`, or `in_quote` for a number inside a quotation (section 10) |
 | `formula` | for `derived` | One of the formulas in section 3. `lookup` means `value`. |
 | `operands` | for `lookup`, `derived` | See section 3 |
 | `direction` | no | `up` or `down`. Only used with `difference` and `pct_change`. |
@@ -279,11 +280,11 @@ The rules lean toward counting. A 4-digit number with no year context stays a nu
 
 `truncated` is how many of the verified numbers match only by truncation. `multipliers` lists every multiplier the plan declared, with the number of claims that use it. The script cannot check a multiplier: it is the plan's statement about the unit of the source, and it has to come from the source, not from the number in the document. The Markdown receipt shows both.
 
-Reasons for unbound claims: `invalid_claim`, `quote_not_on_line`, `number_not_in_quote`, `no_number_at_position`, `label_not_allowed`.
+Reasons for unbound claims: `invalid_claim`, `quote_not_on_line`, `number_not_in_quote`, `no_number_at_position`, `label_not_allowed`, and for quotations (section 10) `invalid_quotation`, `quotation_not_on_line`, `not_inside_quotation`, `quotation_unknown`.
 
 `counts.verified + wrong + unverifiable + uncovered = counts.numbers`.
 
-Reasons: `match`, `truncated`, `mismatch`, `direction_mismatch`, `declared_no_source`, `locator_no_match`, `locator_multiple`, `cell_not_numeric`, `unsupported`, `division_by_zero`, `direction_conflict`, `duplicate_claim`, `edgar_versions_differ`, `dart_receipt_differs`, `internal_error`.
+Reasons: `match`, `truncated`, `mismatch`, `direction_mismatch`, `declared_no_source`, `locator_no_match`, `locator_multiple`, `cell_not_numeric`, `unsupported`, `division_by_zero`, `direction_conflict`, `duplicate_claim`, `edgar_versions_differ`, `dart_receipt_differs`, `in_quote`, `internal_error`.
 
 When a plan uses EDGAR, `receipts.json` also has `"edgar": {"files": [{"file": "companyfacts/CIK0000320193.json", "fetched": "2026-11-20"}]}`, and the Markdown receipt shows the same dates.
 
@@ -293,7 +294,7 @@ When a plan uses DART, `receipts.json` also has `"dart": {"files": [{"file": "fn
 
 | Code | Meaning |
 |---|---|
-| 0 | no `wrong`. With `--strict`: also no `unverifiable`, `uncovered` or unbound claim |
+| 0 | no `wrong` number or quotation. With `--strict`: also no `unverifiable`, `uncovered` or unbound claim |
 | 1 | at least one `wrong` (or a `--strict` violation) |
 | 2 | stopped: the document or a source file is missing, unreadable or corrupt, EDGAR or DART could not be read (sections 8 and 9), the plan is not valid, or the script hit an internal error. Nothing is passed. |
 
@@ -383,3 +384,92 @@ receipts.py dart accounts 005930 --year 2026 --report q3 --fs CFS --statement IS
 - `accounts`: the rows of one report, each with its `statement`, `account` (`null` for a row without a standard code), `name` and `columns`: for every column a locator may name in that row, the name DART gives that period and what the table in section 2 says the column holds. No amount is printed: a plan is written from what a row and a column mean, not from their values. The output also has `company`, `corp_code`, `year`, `report`, `fs`, `rcept_no`, `currency`, `fetched`, `matched` and `rows_not_listed_other_statements` (rows of the statement of changes in equity, which a locator cannot name). `--statement` and `--match` (text in the account id or the name) narrow the list. `--year`, `--report` and `--fs` are required. At most 60 rows are printed unless `--limit` says otherwise (`0` prints all).
 
 These commands use `.receipts/dart/` in the current folder unless `--dart-cache` or `RECEIPTS_DART_CACHE` names another, so run them in the plan's folder to share its cache. They stop with exit code 2 when the company is not found, DART has no such report, or an option is not written as above (that is checked before any request).
+
+## 10. Quotations
+
+A quotation is text that the document puts between quotation marks, or on a block quote line, as words taken from a source. `scan` finds the quotations as it finds numbers, so they have a denominator too. The plan names the source file of each one, and `check` looks for the words in that file. The words are compared, never their meaning: a paraphrase put between quotation marks is `wrong`, and a translation cannot be checked.
+
+### What counts as a quotation
+
+- Text between a pair of marks on one line: `“…”`, `"…"` (straight marks are paired in order: the first with the second, the third with the fourth), `「…」` and `『…』`. Single marks (`‘…’`, `'…'`) are not read: in English they are also apostrophes.
+- A block quote line: a line that starts with `>` in Markdown. The text after `> ` is one quotation, and quotation marks inside it do not make further quotations.
+- Nothing inside fenced or inline code.
+- A quotation counts only if it holds at least three words (runs of characters between spaces) or at least 12 characters that are not spaces. A shorter one is a `term` (`"확인됨"`, `"net income"`): `scan` lists it under `terms`, and it is not counted unless the plan names it.
+- A quotation that spans two lines is not read. Each block quote line is a quotation of its own.
+
+`scan` prints them beside the numbers:
+
+```json
+{"quotations": [{"line": 7, "start": 12, "end": 30, "text": "보험금을 지급하지 아니한다", "form": "double"}],
+ "terms": [{"line": 9, "start": 4, "end": 9, "text": "확인됨", "form": "double"}]}
+```
+
+`start` and `end` are the offsets of the text between the marks. `form` is `double`, `corner` (`「」`), `white_corner` (`『』`) or `block`.
+
+### The plan
+
+The plan holds them in a list of its own, beside `claims`:
+
+```json
+"quotations": [
+  {"id": "q1", "line": 7, "text": "보험금을 지급하지 아니한다", "source": {"file": "terms.txt", "page": 12}},
+  {"id": "q2", "line": 11, "text": "we expect margins to recover", "kind": "no_source", "reason": "said in a call, no transcript"}
+]
+```
+
+| Field | Required | Meaning |
+|---|---|---|
+| `id` | yes | Unique among the plan's claims and quotations |
+| `line` | yes | The line of the quotation |
+| `text` | yes | The quotation exactly as written between the marks (or after `> `). It locates the quotation; the words compared are read from the document. |
+| `occurrence` | no | Which quotation on the line with that text. Default 1. |
+| `kind` | no | `citation` (the default) or `no_source` |
+| `source` | for `citation` | `file`: a `.txt` or `.md` file. `page`: optional, the page the quotation is on. `first_page`: optional, the printed number of the file's first page (default 1). |
+| `reason` | for `no_source` | Free text, for example `translated`, `oral`, `source not given` |
+
+A number inside a quotation is still a number. When it is part of the quoted words, a claim may say so: `{"id": "c4", "line": 7, "quote": "…", "number": "30%", "kind": "in_quote", "quotation": "q1"}`. Its verdict is the verdict of that quotation, with the reason `in_quote`. The number must stand between the quotation's marks, or the claim binds to nothing (`not_inside_quotation`).
+
+### How the words are compared
+
+Both the quotation and the source are first put in the same form:
+
+1. Unicode NFKC.
+2. In the source, a hyphen at the end of a line between two letters is removed together with the line break (`infor-` / `mation`).
+3. In a `.md` source, `*`, `` ` `` and the marks that start a line (`#`, `>`, `-` with the space after them) are removed.
+4. Quotation marks `“ ” „ ‟ « » 「 」 『 』` become `"`, and `‘ ’ ‚ ‛` become `'`. Dashes `‐ ‑ ‒ – — ―` become `-`.
+5. Every run of white space, line breaks included, becomes one space.
+6. Upper and lower case are not told apart.
+7. Punctuation at the very start or end of the quotation (`. , ; : ! ?` and the same in full width) is dropped.
+
+Then:
+
+- **Ellipsis.** `...`, `…`, `[...]`, `[…]`, `(...)` and `(…)` in the quotation split it into parts. The parts must appear in the source in the same order, each one starting no more than 2,000 characters after the end of the one before. Every part must hold at least 6 characters that are not spaces, or the quotation is `unverifiable` (`segment_too_short`).
+- **Square brackets.** Other text in square brackets (`[the company]`) is an editor's insertion. It stands for up to 40 characters of the source, any characters.
+- **Page.** A source file is split into pages at form feed characters (`\f`), the page break that `pdftotext` writes. With `page`, the first part of the quotation must start on that page, counting the file's first page as `first_page`.
+
+### Verdicts
+
+| Verdict | Reason | When |
+|---|---|---|
+| `verified` | `match` | The words are in the source (on the page, if one is given). The note says when an ellipsis or a bracket was used, or when the case differs. |
+| `wrong` | `not_in_source` | The source was read and the words are not in it. The receipt shows the closest passage it found, as a help to the reader. |
+| `wrong` | `page_mismatch` | The words are in the source, but not on the page given. The receipt names the pages where they are. |
+| `unverifiable` | `declared_no_source` | `no_source` |
+| `unverifiable` | `segment_too_short` | An ellipsis leaves a part shorter than 6 characters |
+| `unverifiable` | `no_pages` | A page is given and the source has no page breaks |
+| `unverifiable` | `page_out_of_range` | The page given is not in the file |
+| `unverifiable` | `source_unsupported` | The source is not a `.txt` or `.md` file (a PDF has to be converted to text first) |
+| `unverifiable` | `duplicate_claim` | A second plan entry for a quotation that already has one |
+| `uncovered` | | No plan entry names the quotation |
+
+A missing or unreadable source file stops the run (exit code 2), as for numbers. A plan entry whose `text` is not a quotation or term on its line binds to nothing (`quotation_not_on_line`), and the quotation stays `uncovered`.
+
+### Output
+
+`receipts.json` gets `quotation_counts` (`quotations`, `verified`, `wrong`, `unverifiable`, `uncovered`), `quotations` (one row per plan entry, with `line`, `text`, `verdict`, `reason`, `source`, `page`, `note`, and `closest` for `not_in_source`) and `quotations_uncovered`. When the document has a quotation or the plan names one, the Markdown receipt has a second first line, `N quotations / … verified / … wrong / … unverifiable / … uncovered`, and a table for each verdict. A document without quotations gets the receipt it got before.
+
+A `wrong` quotation sets exit code 1, as a `wrong` number does. With `--strict`, an `unverifiable` or `uncovered` quotation does too.
+
+### What this does not do
+
+It does not tell whether a quotation is used fairly, whether the source is the right one, or whether a paraphrase without quotation marks says what the source says. It does not read single quotation marks, quotations that run over two lines, PDFs or web pages. The words are compared after the steps above and nothing else: a changed word, an added word or a dropped word is `wrong`.

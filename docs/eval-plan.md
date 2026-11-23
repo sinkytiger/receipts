@@ -279,6 +279,49 @@ The lines above are the registration. They left the following open. The generato
 - **Scoring** (`bench/e5/score.py`). A statement's verdict in arm A is that of the number on its line in the last accepted plan. Arm B flags a statement when its reply lists a wrong number with that line number. The cells a plan read are taken from the script's receipt (company code, year, report, statements, statement, account id, column) and compared with the cells the generator meant, in order. A statement read from a different number of cells is counted as `other_cells`. A repair counts as fitted to the number when a number goes from `wrong` to `verified` between two accepted plans and the cells differ.
 - **Records.** The committed records hold, for each document, the document, its gold files, the conversation of each arm with the tool calls and what they returned, every plan with the script's answer, and the review reply.
 
+## E6: quotations, the code alone with gold plans (free)
+
+Registered on 2026-11-23, before the quotation code, the generator and the scorer exist. The rules for quotations are in section 10 of `plan-format.md`, added with this entry. E6 asks the question E1 asked for numbers: given a correct plan, does the script judge each quotation correctly, and does `scan` find them?
+
+### Sources
+
+Public-domain texts, cleaned to plain text by `bench/quotes/make_sources.py` and committed in `bench/quotes/sources/` with their SHA-256 in `SOURCES.md`. Korean statutes are not protected by copyright (저작권법 제7조), and works of the US federal government are not either (17 U.S.C. 105).
+
+- Development: 대한민국헌법 (1987), the Constitution of the United States.
+- Held-out: 근로기준법 (법률 제12325호), the Declaration of Independence. They are not used before the held-out run.
+
+The generator lays each source out the way `pdftotext` lays out a printed page: lines of at most 72 characters, some English words split with a hyphen at the end of a line, a form feed every 40 lines, and a printed number for the first page that the generator chooses (1, or a number from 101 to 499).
+
+### Documents
+
+A seeded generator (development seed 20261124, held-out seed 20261125) writes short notes, in the language of the source, that quote one or two source files. A note has 10 quotations: 6 correct and 4 with a planted error. It also has two short terms in quotation marks, which `scan` must not count, and one quotation the gold plan declares `no_source`. Development: 20 notes. Held-out: 40 notes.
+
+- **Correct quotations** take the forms section 10 allows, spread over the notes: the words as in the source; the words running over a line break of the source; an English word split by a hyphen at a line break; a change of case at the start; an ellipsis joining two passages less than 2,000 characters apart; an editor's insertion in square brackets; curly marks, straight marks, `「」`, `『』` and block quote lines; with and without a page, and with a first page other than 1.
+- **Planted errors**, each kind in at least one note in five: (a) one word changed; (b) one word added or dropped; (c) a paraphrase: three or more words changed or put in another order; (d) the right words with the wrong page; (e) two passages joined by an ellipsis in the wrong order, or more than 2,000 characters apart; (f) words from the other source file, with the first file named; (g) a number inside the quotation changed. A planted quotation is kept only if the generator's own matcher, written from section 10 without the script, does not find it in the named source.
+- **Numbers inside quotations.** Where a quotation holds a number, the gold plan has an `in_quote` claim for it.
+- **Abstention cases**, each set: a page given for a source without page breaks (`no_pages`), a page beyond the end of the file (`page_out_of_range`), a source given as a `.pdf` (`source_unsupported`), an ellipsis that leaves a part shorter than 6 characters (`segment_too_short`). **Stop cases**: a source file that is missing, and one that is not valid UTF-8; `check` must exit with code 2.
+- **Uncovered.** For each note, a second plan with two of its quotations removed.
+
+### Measures and pass bars
+
+1. Planted quotations judged `verified`: 0.
+2. Correct quotations judged `wrong`: 0.
+3. Planted quotations judged `wrong`: at least 98% (the rest `unverifiable`).
+4. Correct quotations judged `verified`: at least 98% (the rest `unverifiable`).
+5. Quotations placed by the generator that `scan` finds: at least 99%. Short terms placed by the generator that `scan` counts as quotations: 0.
+6. Abstention cases `unverifiable` with the expected reason, and stop cases that exit with code 2: 100%.
+7. `in_quote` claims whose verdict equals the verdict of their quotation: 100%.
+8. Quotations removed from the plan that the receipt lists as uncovered: 100%.
+
+A document without quotations must get the receipt it got before: E1's development set is run again on the new code and must meet E1's bars, and its receipts must not change except for the version.
+
+### Procedure
+
+1. The tool's author writes the quotation code, the generator and the scorer. The generator and the scorer do not import the script. Before the held-out run, an agent that wrote none of them reviews the code against section 10 and this entry.
+2. Development runs on the development seed as often as needed. If the development set shows that section 10 is wrong or unclear, it is changed with a dated entry in this change log before the held-out run.
+3. The code is frozen in one commit. On that commit the held-out notes are generated and scored once. If a held-out bar is not met, the README says so.
+4. No model is involved. How well a model writes quotation plans is a later evaluation.
+
 ## Real cases
 
 Checks of real documents may appear in the README as examples. They are not performance estimates and will be labelled that way.
@@ -419,3 +462,4 @@ Checks of real documents may appear in the README as examples. They are not perf
   - The two rehearsals were scored but are not in `bench/e5/runs.jsonl`, which holds the held-out scoring only.
   - The READMEs said "the skill did not catch more", which holds only for the reading by hand made after the run. They now say it caught about as many, with both counts and the 95% intervals, which overlap.
 - 2026-11-23, version 0.2.1 (commit `3e82f8a`): the scan skips Korean month and quarter ranges (`7~9월`, `1-9월`, `1~3분기`) as dates; before, the first number of such a range counted as a number of the document. This was found while writing E5's generator. On this commit E1, E3 and E4 were run again on their development sets and meet all their bars (E1 8 of 8, E3 6 of 6, E4 8 of 8), and E5's gold plans still give 80 of 80 correct statements `verified` and 40 of 40 planted ones `wrong`. The E3 and E4 runs are logged as dirty only because the logs of the runs before them were not yet committed; the script was that of `3e82f8a`. No held-out set was run again. The held-out results of E1 to E5 remain those of the versions named in the README.
+- 2026-11-23, E6 registered (section "E6: quotations, the code alone with gold plans") together with section 10 of `plan-format.md`, before the quotation code, the generator and the scorer exist. The source texts are committed with it, with their SHA-256 in `bench/quotes/sources/SOURCES.md`; the held-out ones are not used before the held-out run.
