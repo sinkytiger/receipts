@@ -1624,15 +1624,21 @@ QUOTE_BRACKET = 40          # an editor's insertion stands for up to this many c
 QUOTE_PART_MIN = 6          # characters that are not spaces, in each part, outside square brackets
 QUOTE_SOURCES = (".txt", ".md")
 QUOTE_EDGE = ".,;:!?。、，．；：！？\"'"
+_SPLIT = ""           # in the normal form of a source: where a split hyphen was; read both with and without it
+_PAGE = ""            # a page break moved behind a word split over it: counts a page, stands for nothing
+_OWN = {"": "�", "": "�"}   # these two characters, where a text already has them
 _QMARK = str.maketrans({"“": '"', "”": '"', "„": '"', "‟": '"', "«": '"', "»": '"', "「": '"', "」": '"', "『": '"',
                         "』": '"', "‘": "'", "’": "'", "‚": "'", "‛": "'", "‐": "-", "‑": "-", "‒": "-", "–": "-",
                         "—": "-", "―": "-", "­": None})
 # after NFKC: "…" is "...", and Korean texts also write "⋯" and "···"
-ELLIPSIS_RE = re.compile(r"\[\s*(?:\.{3,}|⋯+|·{3,})\s*\]|\(\s*(?:\.{3,}|⋯+|·{3,})\s*\)|\.{3,}|⋯+|·{3,}")
+_DOTS = r"(?:\.{3,}|⋯+|·{3,})"
+ELLIPSIS_RE = re.compile(r"\[\s*%s\s*\]|\(\s*%s\s*\)|%s" % (_DOTS, _DOTS, _DOTS))
 BRACKET_RE = re.compile(r"\[[^\[\]]*\]")
+# an ellipsis splits a quotation; an insertion (square brackets that are not an ellipsis) stays inside its part,
+# dots inside it included
+_CUT_RE = re.compile(r"\[\s*%s\s*\]|\(\s*%s\s*\)|(\[[^\[\]]*\])|%s" % (_DOTS, _DOTS, _DOTS))
 # a word split with a hyphen (or a soft hyphen) at a line end, maybe also at a page break (step 3)
-_LINE_HYPHEN = re.compile(r"(?<=[^\W\d_])[-‐­][ \t]*\r?\n[ \t]*(\f?)[ \t]*([^\W\d_]+)")
-_SPLIT = ""           # in the normal form of a source: where a split hyphen was; read both with and without it
+_LINE_HYPHEN = re.compile(r"(?<=[^\W\d_])([-‐­])[ \t]*\r?\n[ \t]*(\f?)[ \t]*([^\W\d_]+)")
 
 
 class Quotation:
@@ -1669,21 +1675,19 @@ def scan_quotations(lines):
             if b > a:
                 found.append((a, b, "block"))
         else:
-            code = _code_spans(line)
-
-            def in_code_span(pos):
-                return any(x <= pos < y for x, y in code)
-
+            in_code_span = bytearray(len(line))
+            for x, y in _code_spans(line):
+                in_code_span[x:y] = b"\x01" * (y - x)
             for left, right, form in QUOTE_PAIRS:
                 opened = []
                 for k, ch in enumerate(line):
-                    if in_code_span(k):
+                    if in_code_span[k]:
                         continue
                     if ch == left:
                         opened.append(k)
                     elif ch == right and opened:
                         found.append((opened.pop() + 1, k, form))
-            straight = [k for k, ch in enumerate(line) if ch == '"' and not in_code_span(k)]
+            straight = [k for k, ch in enumerate(line) if ch == '"' and not in_code_span[k]]
             for k in range(0, len(straight) - 1, 2):
                 found.append((straight[k] + 1, straight[k + 1], "double"))
             # a passage inside another one (a quotation within a quotation) is part of the outer one; a pair inside
@@ -1711,22 +1715,27 @@ def scan_quotations(lines):
 
 def _fold(text: str, fold: bool) -> str:
     """Steps 1, 4 and 6 for the quotation (it has no line ends and is not Markdown)."""
-    text = unicodedata.normalize("NFKC", text).translate(_QMARK)
+    text = unicodedata.normalize("NFKC", text).translate(str.maketrans(_OWN)).translate(_QMARK)
     return text.casefold() if fold else text
 
 
 def _qnorm_source(raw: str, markdown: bool, fold: bool = True):
     """The source in normal form (steps 1 to 6), with the page of every character, and the number of pages.
     Pages are split at form feeds; a page with nothing but white space after it is not counted. A split hyphen is
-    kept as _SPLIT, so that each split word can be read joined or with its hyphen."""
-    raw = unicodedata.normalize("NFKC", raw)
+    kept as _SPLIT, so that each split word can be read joined or with its hyphen; a soft hyphen is joined only."""
+    raw = unicodedata.normalize("NFKC", raw).translate(str.maketrans(_OWN))
     if markdown:
         raw = re.sub(r"(?m)^[ \t]*(?:#{1,6}|>|-)[ \t]+", "", raw).replace("*", "").replace("`", "")
-    # a word that runs over a page break is put on the page it starts on
-    raw = _LINE_HYPHEN.sub(lambda m: _SPLIT + m.group(2) + m.group(1), raw)
+    # a word that runs over a page break counts as on the page it starts on: the break moves behind the word
+    raw = _LINE_HYPHEN.sub(lambda m: ("" if m.group(1) == "­" else _SPLIT) + m.group(3)
+                           + (_PAGE if m.group(2) else ""), raw)
     raw = raw.translate(_QMARK)
     out, pages, page, last = [], [], 1, 1
     for c in raw:
+        if c == _PAGE:          # the rest of the page after the moved word is on the next page
+            page += 1
+            last = page
+            continue
         if c == "\f":
             page += 1
             c = " "
@@ -1748,15 +1757,31 @@ def _chunk_pattern(chunk: str):
     return (_SPLIT + "?").join("(?:-|%s)" % _SPLIT if c == "-" else re.escape(c) for c in chunk)
 
 
+def _cut(norm: str):
+    """The pieces of a quotation between its ellipses, and whether it has one. Brackets that hold only an
+    ellipsis are an ellipsis; other square brackets are an insertion and stay in their piece."""
+    pieces, at, ellipsis = [], 0, False
+    for m in _CUT_RE.finditer(norm):
+        if m.group(1):          # an insertion
+            continue
+        ellipsis = True
+        pieces.append(norm[at:m.start()])
+        at = m.end()
+    pieces.append(norm[at:])
+    return pieces, ellipsis
+
+
 def _quote_parts(text: str, fold: bool = True):
-    """The quotation as a list of literal chunks, each with the gap allowed before it: (pattern, low, high).
-    An ellipsis starts a new part; an editor's insertion inside a part is a gap; one at the start or end of a part
-    is left out. Returns (chunks, sizes of the parts, leading insertion, ellipsis used, insertion used)."""
+    """The quotation as a list of literal chunks, each with the gap allowed before it: (pattern, kind, limit, text).
+    kind is "ellipsis" (start within `limit` characters after the end of the chunk before) or "insertion" (up to
+    `limit` characters of any kind between the two, besides a space at either end). An insertion at the start or
+    end of a part is left out. Returns (chunks, sizes of the parts, leading insertion, ellipsis used, insertion
+    used)."""
     norm = re.sub(r"\s+", " ", _fold(text, fold)).strip()
-    ellipsis = bool(ELLIPSIS_RE.search(norm))
-    bracket = bool(BRACKET_RE.search(ELLIPSIS_RE.sub(" ", norm)))
-    norm = norm.strip(QUOTE_EDGE + " ")
-    pieces = [p for p in (p.strip(QUOTE_EDGE + " ") for p in ELLIPSIS_RE.split(norm)) if p]
+    pieces, ellipsis = _cut(norm)
+    bracket = any(BRACKET_RE.search(p) for p in pieces)
+    pieces = [p.strip(QUOTE_EDGE + " ") for p in pieces]
+    pieces = [p for p in pieces if p]
     chunks, sizes, lead = [], [], False
     for n, p in enumerate(pieces):
         if n == 0:
@@ -1770,7 +1795,7 @@ def _quote_parts(text: str, fold: bool = True):
             texts[0] = texts[0].lstrip(QUOTE_EDGE + " ")
             texts[-1] = texts[-1].rstrip(QUOTE_EDGE + " ")
         sizes.append(sum(len(re.sub(r"\s", "", t)) for t in texts))
-        insertions = 0
+        insertions, first_of_part = 0, True
         for k, t in enumerate(texts):
             if k > 0:
                 insertions += 1
@@ -1778,63 +1803,113 @@ def _quote_parts(text: str, fold: bool = True):
             if not t:
                 continue
             if not chunks:
-                low, high = 0, 0
-            elif insertions:
-                # each insertion: up to QUOTE_BRACKET characters, besides the spaces on either side of it
-                low, high = 0, insertions * (QUOTE_BRACKET + 1) + 1
+                gap = ("start", 0)
+            elif first_of_part:
+                gap = ("ellipsis", QUOTE_GAP)
             else:
-                low, high = 0, QUOTE_GAP
-            chunks.append((_chunk_pattern(t), low, high))
-            insertions = 0
-        # the next chunk belongs to a new part
-        if chunks and n + 1 < len(pieces):
-            chunks.append(None)
-    # turn the part separators into the ellipsis gap
-    out, gap_next = [], False
-    for c in chunks:
-        if c is None:
-            gap_next = True
-            continue
-        if gap_next and out:
-            c = (c[0], 0, QUOTE_GAP)
-        gap_next = False
-        out.append(c)
-    return out, sizes, lead, ellipsis, bracket
+                # each insertion: up to QUOTE_BRACKET characters; between two insertions, the space between them
+                gap = ("insertion", insertions * QUOTE_BRACKET + (insertions - 1))
+            chunks.append((_chunk_pattern(t), gap[0], gap[1], t))
+            insertions, first_of_part = 0, False
+    return chunks, sizes, lead, ellipsis, bracket
 
 
-def _occurrences(pattern: str, source: str, memo: dict):
-    """Every (start, end) where a chunk stands in the source, overlapping ones included, in order of start."""
+def _can_overlap(chunk: str) -> bool:
+    """Whether two places of a chunk can overlap: only when a proper end of it is also its start ("aaa", "the the").
+    A split mark only adds characters, so it does not change this."""
+    border, k = [0] * len(chunk), 0
+    for i in range(1, len(chunk)):
+        while k and chunk[i] != chunk[k]:
+            k = border[k - 1]
+        if chunk[i] == chunk[k]:
+            k += 1
+        border[i] = k
+    return bool(chunk) and border[-1] > 0
+
+
+def _occurrences(chunk, source: str, memo: dict):
+    """Every place where a chunk stands in the source, overlapping ones included, in order of start:
+    (starts, ends) as two arrays. `chunk` is (pattern, kind, limit, text)."""
+    import array
+    pattern, text = chunk[0], chunk[3]
     key = (pattern, id(source))
     if key not in memo:
-        rx = re.compile("(?=(%s))" % pattern)
-        memo[key] = [(m.start(), m.start() + len(m.group(1))) for m in rx.finditer(source)]
+        starts, ends = array.array("q"), array.array("q")
+        if _can_overlap(text):
+            for m in re.finditer("(?=(%s))" % pattern, source):
+                starts.append(m.start())
+                ends.append(m.start() + len(m.group(1)))
+        else:
+            for m in re.finditer(pattern, source):
+                starts.append(m.start())
+                ends.append(m.end())
+        memo[key] = (starts, ends)
     return memo[key]
+
+
+def _marks(source: str, memo: dict):
+    """Where the split marks are. Distances are counted in the joined reading, without them."""
+    key = ("marks", id(source))
+    if key not in memo:
+        out, at = [], source.find(_SPLIT)
+        while at >= 0:
+            out.append(at)
+            at = source.find(_SPLIT, at + 1)
+        memo[key] = out
+    return memo[key]
+
+
+def _joined(marks, a: int, b: int) -> int:
+    """Characters from a to b, a split mark not counted."""
+    import bisect
+    return (b - a) - (bisect.bisect_left(marks, b) - bisect.bisect_left(marks, a))
 
 
 def _chain_starts(chunks, source: str, memo: dict):
     """Where the whole quotation can start: the starts of the first chunk from which every later chunk can be found
     within its gap. Every occurrence of every chunk is tried, from the last chunk back to the first."""
+    import array
     import bisect
+    marks = _marks(source, memo)
     good = None
     for k in range(len(chunks) - 1, -1, -1):
-        occ = _occurrences(chunks[k][0], source, memo)
+        starts, ends = _occurrences(chunks[k], source, memo)
         if good is None:
-            good_k = [s for s, _ in occ]
+            good_k = starts
         else:
-            low, high = chunks[k + 1][1], chunks[k + 1][2]
-            good_k = []
-            for s, e in occ:
-                i = bisect.bisect_left(good, e + low)
-                if i < len(good) and good[i] <= e + high:
+            kind, limit = chunks[k + 1][1], chunks[k + 1][2]
+            good_k = array.array("q")
+            n_good, find = len(good), bisect.bisect_left
+            for s, e in zip(starts, ends):
+                i = find(good, e)
+                if i == n_good:
+                    continue
+                d = good[i] - e if not marks else _joined(marks, e, good[i])
+                if d <= limit:
+                    # the nearest next start is the best one: within the limit, any gap is allowed
                     good_k.append(s)
+                    continue
+                if kind == "ellipsis":
+                    continue
+                # an insertion: a space at either end of the gap does not count
+                while i < n_good and _joined(marks, e, good[i]) <= limit + 2:
+                    gap = source[e:good[i]]
+                    if gap.startswith(" "):
+                        gap = gap[1:]
+                    if gap.endswith(" "):
+                        gap = gap[:-1]
+                    if len(gap) - gap.count(_SPLIT) <= limit:
+                        good_k.append(s)
+                        break
+                    i += 1
         good = good_k
         if not good:
             return []
-    return good
+    return list(good)
 
 
 class _Sources:
-    """The sources of one check, each read and put in normal form once."""
+    """The sources of one check: each read once, and each form of it made once."""
 
     def __init__(self):
         self.raw, self.forms, self.memo = {}, {}, {}
@@ -1867,18 +1942,18 @@ def _closest(text: str, source: str, shown: str):
         at += len(w)
     if not places or not source:
         return None
-    ends = places[:6] + places[-6:]
     counted = []
-    for w, off in dict.fromkeys(ends):
-        n = source.count(w)
+    for w, off in dict.fromkeys(places[:6] + places[-6:]):
+        rx = re.compile(r"(?<!\w)" + re.escape(w))
+        n = sum(1 for _ in zip(range(10000), rx.finditer(source)))
         if n:
-            counted.append((n, off, w))
+            counted.append((n, off, w, rx))
     anchors = []
-    for _, off, w in sorted(counted)[:3]:
-        at = source.find(w)
-        while at >= 0 and len(anchors) < 120:
-            anchors.append(max(0, at - off))
-            at = source.find(w, at + 1)
+    for _, off, w, rx in sorted(counted, key=lambda c: c[:3])[:3]:
+        for m in rx.finditer(source):
+            if len(anchors) >= 120:
+                break
+            anchors.append(max(0, m.start() - off))
     best = (0.0, 0)
     for a in dict.fromkeys(anchors):
         window = source[a:a + len(q) + 10]
@@ -1929,10 +2004,14 @@ def judge_quotation(entry: dict, q: Quotation, base: str, sources: "_Sources" = 
             return out
     notes = (["ellipsis"] if ellipsis else []) + (["editor's brackets"] if bracket else [])
     starts = _chain_starts(chunks, source, sources.memo)
+    marks = _marks(source, sources.memo)
 
     def on_page(pos):
         if lead:   # a leading insertion stands for up to QUOTE_BRACKET characters before the first word
-            return index in pages[max(0, pos - QUOTE_BRACKET):pos + 1]
+            p = max(0, pos - QUOTE_BRACKET)
+            while p > 0 and _joined(marks, p - 1, pos) <= QUOTE_BRACKET:
+                p -= 1
+            return index in pages[p:pos + 1]
         return pages[pos] == index
 
     if starts and (index is None or any(on_page(s) for s in starts)):

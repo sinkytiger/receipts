@@ -435,9 +435,9 @@ An entry binds to nothing (`invalid_quotation`) when it lacks what its kind need
 
 Both the quotation and the source are first put in the same form:
 
-1. Unicode NFKC.
+1. Unicode NFKC. The private-use characters U+E000 and U+E001, which the script uses as marks of its own, are read as U+FFFD.
 2. In a `.md` source, `*`, `` ` `` and the marks that start a line (`#`, `>`, `-` with the space after them) are removed.
-3. In the source, a word split with a hyphen at the end of a line, between two letters, is read both ways: joined without the hyphen (`infor-` / `mation` as `information`) and joined with it (`state-` / `owned` as `state-owned`). The hyphen is `-`, `‐` or a soft hyphen; a dash (`–`, `—`) at the end of a line is not one. Each split word is read both ways on its own, so one quotation may need both readings. The same holds when the break is also a page break: the word counts as on the page where it starts.
+3. In the source, a word split with a hyphen at the end of a line, between two letters, is read both ways: joined without the hyphen (`infor-` / `mation` as `information`) and joined with it (`state-` / `owned` as `state-owned`). The hyphen is `-` or `‐`; a dash (`–`, `—`) at the end of a line is not one. A soft hyphen at the end of a line is removed with the line break, so that word is read joined only. Each split word is read on its own, so one quotation may need both readings. The same holds when the break is also a page break: the word counts as on the page where it starts, and what follows it on the next.
 4. Quotation marks `“ ” „ ‟ « » 「 」 『 』` become `"`, and `‘ ’ ‚ ‛` become `'`. Dashes `‐ ‑ ‒ – — ―` become `-`. Soft hyphens are removed.
 5. Every run of white space, line breaks included, becomes one space.
 6. Upper and lower case are not told apart (Unicode case folding: `STRASSE` and `Straße` are the same).
@@ -445,9 +445,9 @@ Both the quotation and the source are first put in the same form:
 
 Then:
 
-- **Ellipsis.** `...`, `…`, `⋯`, `···`, and the same in square or round brackets, split the quotation into parts. The parts must appear in the source in the same order, each one starting no more than 2,000 characters (in the normal form) after the end of the one before. Every occurrence of every part is tried. An ellipsis at the very start or end of the quotation leaves no part there.
+- **Ellipsis.** `...`, `…`, `⋯`, `···`, and the same in square or round brackets, split the quotation into parts. The parts must appear in the source in the same order, each one starting no more than 2,000 characters after the end of the one before. Distances are counted in the normal form, with each split word counted joined. Every occurrence of every part is tried. An ellipsis at the very start or end of the quotation leaves no part there. Dots inside other square brackets (`[...etc.]`) are part of an insertion, not an ellipsis.
 - **Length.** Every part, and a quotation without an ellipsis, must hold at least 6 characters that are not spaces, outside square brackets, or the quotation is `unverifiable` (`segment_too_short`).
-- **Square brackets.** Other text in square brackets (`[the company]`) is an editor's insertion. Inside a part it stands for up to 40 characters of the source, any characters, besides the spaces on either side of it, so `[sic]` may stand for nothing. At the start or end of a part it is left out of the comparison, and step 7 then applies to the new ends of the part.
+- **Square brackets.** Other text in square brackets (`[the company]`) is an editor's insertion. Inside a part it stands for up to 40 characters of the source, any characters, besides one space on either side of it, so `[sic]` may stand for nothing. Two insertions with a space between them stand for up to 81 characters, three for up to 122, and so on. At the start or end of a part it is left out of the comparison, and step 7 then applies to the new ends of the part.
 - **Page.** A source file is split into pages at form feed characters (`\f`), the page break that `pdftotext` writes. With `page`, the first part of the quotation must start on that page, counting the file's first page as `first_page`. When the quotation starts with an insertion, it may start up to 40 characters earlier, so also on the page before. A form feed with nothing but white space after it, up to the end of the file, does not start a page.
 
 ### Verdicts
