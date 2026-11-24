@@ -1623,16 +1623,16 @@ QUOTE_GAP = 2000            # an ellipsis may skip at most this many characters 
 QUOTE_BRACKET = 40          # an editor's insertion stands for up to this many characters
 QUOTE_PART_MIN = 6          # characters that are not spaces, in each part, outside square brackets
 QUOTE_SOURCES = (".txt", ".md")
-QUOTE_EDGE = ".,;:!?。、，．；：！？"
+QUOTE_EDGE = ".,;:!?。、，．；：！？\"'"
 _QMARK = str.maketrans({"“": '"', "”": '"', "„": '"', "‟": '"', "«": '"', "»": '"', "「": '"', "」": '"', "『": '"',
                         "』": '"', "‘": "'", "’": "'", "‚": "'", "‛": "'", "‐": "-", "‑": "-", "‒": "-", "–": "-",
-                        "—": "-", "―": "-"})
+                        "—": "-", "―": "-", "­": None})
 # after NFKC: "…" is "...", and Korean texts also write "⋯" and "···"
 ELLIPSIS_RE = re.compile(r"\[\s*(?:\.{3,}|⋯+|·{3,})\s*\]|\(\s*(?:\.{3,}|⋯+|·{3,})\s*\)|\.{3,}|⋯+|·{3,}")
 BRACKET_RE = re.compile(r"\[[^\[\]]*\]")
-# in the quotation as written (before NFKC), the places that are not compared with the source
-RAW_SKIP_RE = re.compile(r"\[[^\[\]]*\]|\.{3,}|…+|⋯+|·{3,}")
-_LINE_HYPHEN = re.compile(r"(?<=[^\W\d_])-[ \t]*\r?\n[ \t]*(\f?)[ \t]*([^\W\d_]+)")
+# a word split with a hyphen (or a soft hyphen) at a line end, maybe also at a page break (step 3)
+_LINE_HYPHEN = re.compile(r"(?<=[^\W\d_])[-‐­][ \t]*\r?\n[ \t]*(\f?)[ \t]*([^\W\d_]+)")
+_SPLIT = ""           # in the normal form of a source: where a split hyphen was; read both with and without it
 
 
 class Quotation:
@@ -1688,7 +1688,14 @@ def scan_quotations(lines):
                 found.append((straight[k] + 1, straight[k + 1], "double"))
             # a passage inside another one (a quotation within a quotation) is part of the outer one; a pair inside
             # a mark that is never closed stays a quotation of its own
-            found = [f for f in found if not any(o != f and o[0] <= f[0] and f[1] <= o[1] for o in found)]
+            found.sort(key=lambda f: (f[0], -f[1]))
+            kept, reach = [], -1
+            for f in found:
+                if f[1] <= reach:
+                    continue
+                kept.append(f)
+                reach = f[1]
+            found = kept
         for a, b, form in sorted(found):
             raw = line[a:b]
             text = raw.strip()
@@ -1703,18 +1710,21 @@ def scan_quotations(lines):
 
 
 def _fold(text: str, fold: bool) -> str:
+    """Steps 1, 4 and 6 for the quotation (it has no line ends and is not Markdown)."""
     text = unicodedata.normalize("NFKC", text).translate(_QMARK)
     return text.casefold() if fold else text
 
 
-def _qnorm_source(raw: str, markdown: bool, fold: bool = True, keep_hyphen: bool = False):
-    """The source in normal form (steps 1 to 6), with the page of every character. Pages are split at form feeds.
-    A word split with a hyphen at a line end is joined: without the hyphen, or with it when keep_hyphen is set."""
-    raw = unicodedata.normalize("NFKC", raw).translate(_QMARK)
+def _qnorm_source(raw: str, markdown: bool, fold: bool = True):
+    """The source in normal form (steps 1 to 6), with the page of every character, and the number of pages.
+    Pages are split at form feeds; a page with nothing but white space after it is not counted. A split hyphen is
+    kept as _SPLIT, so that each split word can be read joined or with its hyphen."""
+    raw = unicodedata.normalize("NFKC", raw)
     if markdown:
         raw = re.sub(r"(?m)^[ \t]*(?:#{1,6}|>|-)[ \t]+", "", raw).replace("*", "").replace("`", "")
     # a word that runs over a page break is put on the page it starts on
-    raw = _LINE_HYPHEN.sub(lambda m: ("-" if keep_hyphen else "") + m.group(2) + m.group(1), raw)
+    raw = _LINE_HYPHEN.sub(lambda m: _SPLIT + m.group(2) + m.group(1), raw)
+    raw = raw.translate(_QMARK)
     out, pages, page, last = [], [], 1, 1
     for c in raw:
         if c == "\f":
@@ -1732,91 +1742,159 @@ def _qnorm_source(raw: str, markdown: bool, fold: bool = True, keep_hyphen: bool
     return "".join(out), pages, last
 
 
+def _chunk_pattern(chunk: str):
+    """A literal piece of a quotation, as a pattern that also crosses split hyphens of the source: a split word is
+    read joined (`information`) and with its hyphen (`state-owned`)."""
+    return (_SPLIT + "?").join("(?:-|%s)" % _SPLIT if c == "-" else re.escape(c) for c in chunk)
+
+
 def _quote_parts(text: str, fold: bool = True):
-    """The parts of a quotation, split at an ellipsis. Each part: (regex, characters outside brackets, leading
-    bracket). An editor's insertion inside a part is a gap; one at the start or end of a part is left out."""
-    norm = re.sub(r"\s+", " ", _fold(text, fold)).strip().strip(QUOTE_EDGE + " ")
-    has_ellipsis = bool(ELLIPSIS_RE.search(norm))
-    pieces = [p.strip(QUOTE_EDGE + " ") for p in ELLIPSIS_RE.split(norm)]
-    parts, bracket = [], False
-    for p in pieces:
-        if not p:
+    """The quotation as a list of literal chunks, each with the gap allowed before it: (pattern, low, high).
+    An ellipsis starts a new part; an editor's insertion inside a part is a gap; one at the start or end of a part
+    is left out. Returns (chunks, sizes of the parts, leading insertion, ellipsis used, insertion used)."""
+    norm = re.sub(r"\s+", " ", _fold(text, fold)).strip()
+    ellipsis = bool(ELLIPSIS_RE.search(norm))
+    bracket = bool(BRACKET_RE.search(ELLIPSIS_RE.sub(" ", norm)))
+    norm = norm.strip(QUOTE_EDGE + " ")
+    pieces = [p for p in (p.strip(QUOTE_EDGE + " ") for p in ELLIPSIS_RE.split(norm)) if p]
+    chunks, sizes, lead = [], [], False
+    for n, p in enumerate(pieces):
+        if n == 0:
+            lead = BRACKET_RE.match(p) is not None
+        texts = BRACKET_RE.split(p)
+        while texts and not texts[0].strip(QUOTE_EDGE + " "):
+            texts.pop(0)
+        while texts and not texts[-1].strip(QUOTE_EDGE + " "):
+            texts.pop()
+        if texts:
+            texts[0] = texts[0].lstrip(QUOTE_EDGE + " ")
+            texts[-1] = texts[-1].rstrip(QUOTE_EDGE + " ")
+        sizes.append(sum(len(re.sub(r"\s", "", t)) for t in texts))
+        insertions = 0
+        for k, t in enumerate(texts):
+            if k > 0:
+                insertions += 1
+            t = t.strip(" ")
+            if not t:
+                continue
+            if not chunks:
+                low, high = 0, 0
+            elif insertions:
+                # each insertion: up to QUOTE_BRACKET characters, besides the spaces on either side of it
+                low, high = 0, insertions * (QUOTE_BRACKET + 1) + 1
+            else:
+                low, high = 0, QUOTE_GAP
+            chunks.append((_chunk_pattern(t), low, high))
+            insertions = 0
+        # the next chunk belongs to a new part
+        if chunks and n + 1 < len(pieces):
+            chunks.append(None)
+    # turn the part separators into the ellipsis gap
+    out, gap_next = [], False
+    for c in chunks:
+        if c is None:
+            gap_next = True
             continue
-        chunks = BRACKET_RE.split(p)
-        bracket = bracket or len(chunks) > 1
-        lead = BRACKET_RE.match(p) is not None
-        while chunks and not chunks[0].strip(QUOTE_EDGE + " "):
-            chunks.pop(0)
-        while chunks and not chunks[-1].strip(QUOTE_EDGE + " "):
-            chunks.pop()
-        if not chunks:
-            parts.append((None, 0, lead))
-            continue
-        chunks[0] = chunks[0].lstrip(QUOTE_EDGE + " ")
-        chunks[-1] = chunks[-1].rstrip(QUOTE_EDGE + " ")
-        size = sum(len(re.sub(r"\s", "", c)) for c in chunks)
-        rx = re.compile((".{0,%d}" % QUOTE_BRACKET).join(re.escape(c) for c in chunks))
-        parts.append((rx, size, lead))
-    return parts, has_ellipsis, bracket
+        if gap_next and out:
+            c = (c[0], 0, QUOTE_GAP)
+        gap_next = False
+        out.append(c)
+    return out, sizes, lead, ellipsis, bracket
 
 
-def _find_chains(parts, source: str, start_ok=None):
-    """Every way the parts can be found in order, each starting at most QUOTE_GAP characters after the end of the
-    one before. Every occurrence of every part is tried. Yields (start, end) of the whole."""
-    def rest(i, pos):
-        if i == len(parts):
-            return pos
-        rx = parts[i][0]
-        at = pos
-        while True:
-            m = rx.search(source, at)
-            if not m or m.start() > pos + QUOTE_GAP:
-                return None
-            end = rest(i + 1, m.end())
-            if end is not None:
-                return end
-            at = m.start() + 1
-
-    first, at = parts[0][0], 0
-    while True:
-        m = first.search(source, at)
-        if not m:
-            return
-        if start_ok is None or start_ok(m.start()):
-            end = rest(1, m.end())
-            if end is not None:
-                yield m.start(), end
-        at = m.start() + 1
+def _occurrences(pattern: str, source: str, memo: dict):
+    """Every (start, end) where a chunk stands in the source, overlapping ones included, in order of start."""
+    key = (pattern, id(source))
+    if key not in memo:
+        rx = re.compile("(?=(%s))" % pattern)
+        memo[key] = [(m.start(), m.start() + len(m.group(1))) for m in rx.finditer(source)]
+    return memo[key]
 
 
-def _closest(text: str, source: str):
-    """A help for the reader: the passage of the source most like the quotation, by its first and last words."""
+def _chain_starts(chunks, source: str, memo: dict):
+    """Where the whole quotation can start: the starts of the first chunk from which every later chunk can be found
+    within its gap. Every occurrence of every chunk is tried, from the last chunk back to the first."""
+    import bisect
+    good = None
+    for k in range(len(chunks) - 1, -1, -1):
+        occ = _occurrences(chunks[k][0], source, memo)
+        if good is None:
+            good_k = [s for s, _ in occ]
+        else:
+            low, high = chunks[k + 1][1], chunks[k + 1][2]
+            good_k = []
+            for s, e in occ:
+                i = bisect.bisect_left(good, e + low)
+                if i < len(good) and good[i] <= e + high:
+                    good_k.append(s)
+        good = good_k
+        if not good:
+            return []
+    return good
+
+
+class _Sources:
+    """The sources of one check, each read and put in normal form once."""
+
+    def __init__(self):
+        self.raw, self.forms, self.memo = {}, {}, {}
+
+    def read(self, path: str) -> str:
+        if path not in self.raw:
+            self.raw[path] = _read_text(path)
+        return self.raw[path]
+
+    def form(self, path: str, markdown: bool, fold: bool):
+        key = (path, markdown, fold)
+        if key not in self.forms:
+            self.forms[key] = _qnorm_source(self.read(path), markdown, fold)
+        return self.forms[key]
+
+
+def _closest(text: str, source: str, shown: str):
+    """A help for the reader: the passage of the source most like the quotation, found around the rarest of its
+    first and last words. `shown` is the same source with its case, used for the passage when it lines up."""
     import difflib
     q = BRACKET_RE.sub(" ", ELLIPSIS_RE.sub(" ", re.sub(r"\s+", " ", _fold(text, True)))).strip(QUOTE_EDGE + " ")
     q = re.sub(r"\s+", " ", q)[:400]
-    words = q.split()
-    if not words or not source:
+    source, shown = source.replace(_SPLIT, ""), shown.replace(_SPLIT, "")
+    if len(shown) != len(source):
+        shown = source
+    places, at = [], 0
+    for w in q.split():
+        at = q.find(w, at)
+        places.append((w, at))
+        at += len(w)
+    if not places or not source:
         return None
+    ends = places[:6] + places[-6:]
+    counted = []
+    for w, off in dict.fromkeys(ends):
+        n = source.count(w)
+        if n:
+            counted.append((n, off, w))
     anchors = []
-    for w in dict.fromkeys(words[:3] + words[-3:]):
+    for _, off, w in sorted(counted)[:3]:
         at = source.find(w)
         while at >= 0 and len(anchors) < 120:
-            anchors.append(at)
+            anchors.append(max(0, at - off))
             at = source.find(w, at + 1)
-    best = (0.0, "")
-    for at in anchors:
-        for a in (at, max(0, at - len(q) + len(words[-1]))):
-            window = source[a:a + len(q) + 10]
-            sm = difflib.SequenceMatcher(None, q, window, autojunk=False)
-            if sm.real_quick_ratio() <= best[0] or sm.quick_ratio() <= best[0]:
-                continue
-            r = sm.ratio()
-            if r > best[0]:
-                best = (r, window)
-    return {"passage": best[1].strip(), "similarity": round(best[0], 2)} if best[0] >= 0.5 else None
+    best = (0.0, 0)
+    for a in dict.fromkeys(anchors):
+        window = source[a:a + len(q) + 10]
+        sm = difflib.SequenceMatcher(None, q, window, autojunk=False)
+        if sm.real_quick_ratio() <= best[0] or sm.quick_ratio() <= best[0]:
+            continue
+        r = sm.ratio()
+        if r > best[0]:
+            best = (r, a)
+    if best[0] < 0.5:
+        return None
+    return {"passage": shown[best[1]:best[1] + len(q) + 10].strip(), "similarity": round(best[0], 2)}
 
 
-def judge_quotation(entry: dict, q: Quotation, base: str) -> dict:
+def judge_quotation(entry: dict, q: Quotation, base: str, sources: "_Sources" = None) -> dict:
+    sources = sources or _Sources()
     out = {"verdict": "unverifiable", "reason": "", "source": "", "page": None, "note": ""}
     if entry.get("kind", "citation") == "no_source":
         out.update(reason="declared_no_source", note=str(entry.get("reason", "")))
@@ -1831,19 +1909,18 @@ def judge_quotation(entry: dict, q: Quotation, base: str) -> dict:
                    note="the script's own cache is not a source" if in_cache else
                    "a quotation source must be a .txt or .md file (convert a PDF to text first)")
         return out
-    parts, ellipsis, bracket = _quote_parts(q.text)
-    if not parts or any(rx is None or size < QUOTE_PART_MIN for rx, size, _ in parts):
+    path = name if os.path.isabs(name) else os.path.join(base, name)
+    raw = sources.read(path)            # a missing or unreadable file stops the run, whatever the quotation
+    markdown = name.lower().endswith(".md")
+    chunks, sizes, lead, ellipsis, bracket = _quote_parts(q.text)
+    if not chunks or any(size < QUOTE_PART_MIN for size in sizes):
         out.update(reason="segment_too_short",
                    note=f"each part needs at least {QUOTE_PART_MIN} characters that are not spaces, outside square brackets")
         return out
-    path = name if os.path.isabs(name) else os.path.join(base, name)
-    raw = _read_text(path)
-    markdown = name.lower().endswith(".md")
-    forms = [_qnorm_source(raw, markdown), _qnorm_source(raw, markdown, keep_hyphen=True)]
-    n_pages = forms[0][2]
+    source, pages, n_pages = sources.form(path, markdown, True)
     index = None
     if page is not None:
-        if raw.count("\f") == 0:
+        if "\f" not in raw:
             out.update(reason="no_pages", note=f"{name} has no page breaks")
             return out
         index = page - first + 1
@@ -1851,44 +1928,29 @@ def judge_quotation(entry: dict, q: Quotation, base: str) -> dict:
             out.update(reason="page_out_of_range", note=f"{name} has pages {first} to {first + n_pages - 1}")
             return out
     notes = (["ellipsis"] if ellipsis else []) + (["editor's brackets"] if bracket else [])
-    lead = parts[0][2]
+    starts = _chain_starts(chunks, source, sources.memo)
 
-    def on_page(pages):
-        if index is None:
-            return None
+    def on_page(pos):
         if lead:   # a leading insertion stands for up to QUOTE_BRACKET characters before the first word
-            return lambda pos: index in pages[max(0, pos - QUOTE_BRACKET):pos + 1]
-        return lambda pos: pages[pos] == index
+            return index in pages[max(0, pos - QUOTE_BRACKET):pos + 1]
+        return pages[pos] == index
 
-    for source, pages, _ in forms:
-        if next(_find_chains(parts, source, on_page(pages)), None):
-            if not _same_case(q.text, raw, markdown):
-                notes.append("case differs")
-            out.update(verdict="verified", reason="match", note="; ".join(notes))
-            return out
-    if index is not None:
-        elsewhere = sorted({pages[s] for source, pages, _ in forms for s, _ in _find_chains(parts, source)})
-        if elsewhere:
-            shown = ", ".join(str(p + first - 1) for p in elsewhere)
-            out.update(verdict="wrong", reason="page_mismatch", note=f"the words are on page {shown}")
-            return out
+    if starts and (index is None or any(on_page(s) for s in starts)):
+        plain, _, _ = sources.form(path, markdown, False)
+        same, _, _, _, _ = _quote_parts(q.text, fold=False)
+        if not _chain_starts(same, plain, sources.memo):
+            notes.append("case differs")
+        out.update(verdict="verified", reason="match", note="; ".join(notes))
+        return out
+    if starts:
+        shown = ", ".join(str(p + first - 1) for p in sorted({pages[s] for s in starts}))
+        out.update(verdict="wrong", reason="page_mismatch", note=f"the words are on page {shown}")
+        return out
     out.update(verdict="wrong", reason="not_in_source", note="; ".join(notes))
-    near = _closest(q.text, forms[0][0])
+    near = _closest(q.text, source, sources.form(path, markdown, False)[0])
     if near:
         out["closest"] = near
     return out
-
-
-def _same_case(text: str, raw: str, markdown: bool) -> bool:
-    """Whether the quotation is in the source with the same case too. Only for the note `case differs`."""
-    parts, _, _ = _quote_parts(text, fold=False)
-    if not parts or any(rx is None for rx, _, _ in parts):
-        return False
-    for keep in (False, True):
-        source, _, _ = _qnorm_source(raw, markdown, fold=False, keep_hyphen=keep)
-        if next(_find_chains(parts, source), None):
-            return True
-    return False
 
 
 def _bind_quotation(entry: dict, lines, quotations, terms):
@@ -1922,13 +1984,30 @@ def _bind_quotation(entry: dict, lines, quotations, terms):
     raise LocatorError("quotation_not_on_line", f"line {line} has no quotation with that text")
 
 
+def _not_compared(text: str):
+    """The places of a quotation as written that are not compared with the source: editor's insertions and
+    ellipses, found as the comparison finds them (after NFKC, so `［ ］` and `…` count too)."""
+    norm, at = [], []
+    for i, c in enumerate(text):
+        for ch in unicodedata.normalize("NFKC", c):
+            norm.append(ch)
+            at.append(i)
+    norm = "".join(norm)
+    spans = []
+    for rx in (BRACKET_RE, ELLIPSIS_RE):
+        for m in rx.finditer(norm):
+            if m.end() > m.start():
+                spans.append((at[m.start()], at[m.end() - 1] + 1))
+    return spans
+
+
 def _outside_insertions(q: Quotation, tok) -> bool:
     """Whether a number token stands in the compared words of a quotation: between its marks, and not inside an
     editor's insertion or an ellipsis."""
     if not (q.line == tok.line and q.start <= tok.start and tok.end <= q.end):
         return False
     a, b = tok.start - q.start, tok.end - q.start
-    return not any(x < b and a < y for x, y in (m.span() for m in RAW_SKIP_RE.finditer(q.text)))
+    return not any(x < b and a < y for x, y in _not_compared(q.text))
 
 
 # --------------------------------------------------------------------------- check
@@ -2007,6 +2086,7 @@ def run_check(plan_path: str, mode: str = "default", doc_override: str = None, e
     quotations, terms = scan_quotations(lines)
     claims_out, unbound, labels = [], [], []
     quotes_out, quote_rows = [], {}
+    quote_sources = _Sources()
     for entry in plan_quotes:
         try:
             q, was_term = _bind_quotation(entry, lines, quotations, terms)
@@ -2025,7 +2105,7 @@ def run_check(plan_path: str, mode: str = "default", doc_override: str = None, e
             quote_rows[entry["id"]] = quote_rows[q.claim]
             continue
         q.claim = entry["id"]
-        row.update(judge_quotation(entry, q, base))
+        row.update(judge_quotation(entry, q, base, quote_sources))
         quotes_out.append(row)
         quote_rows[entry["id"]] = (row, q)
     for claim in plan["claims"]:
@@ -2162,7 +2242,7 @@ def render(res: dict) -> str:
     if qc:
         out.append(f"{qc['quotations']} quotations / {qc['verified']} verified / {qc['wrong']} wrong / "
                    f"{qc['unverifiable']} unverifiable / {qc['uncovered']} uncovered"
-                   + (f"   (not counted: {res['terms']} short terms)" if res.get("terms") else ""))
+                   + (f"   (not counted: {res['terms']} short term{'' if res['terms'] == 1 else 's'})" if res.get("terms") else ""))
     if res.get("truncated"):
         out.append(f"{res['truncated']} of the verified numbers match only when the source value is cut off, not rounded "
                    "(note: truncated).")

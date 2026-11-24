@@ -145,7 +145,8 @@ def main(argv=None):
         if c["expected"] == "stop":
             ok = code == 2
         else:
-            row = (res or {}).get("quotations", [{}])[0] if res else {}
+            rows = (res or {}).get("quotations") or [{}]
+            row = rows[0]
             ok = row.get("verdict") == c["expected"] and row.get("reason") == c["reason"]
         case_results.append({"case": c["case"], "ok": ok, "exit": code})
         if not ok:

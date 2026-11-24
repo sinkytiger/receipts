@@ -24,7 +24,7 @@ import sys
 import unicodedata
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-VERSION = "e6-generator-2"
+VERSION = "e6-generator-3"
 SEEDS = {"dev": 20261124, "heldout": 20261125}
 NOTES = {"dev": 20, "heldout": 40}
 SOURCES = {"dev": {"ko": ("ko_constitution.txt", "대한민국헌법"), "en": ("us_constitution.txt", "the Constitution")},
@@ -55,14 +55,18 @@ MARK_CHARS = set('“”"「」『』‘’\'[]…')
 
 
 def norm(text):
-    text = unicodedata.normalize("NFKC", text).translate(_MAP).lower()
+    text = unicodedata.normalize("NFKC", text).translate(_MAP).casefold()
     return re.sub(r"\s+", " ", text).strip()
 
 
-def norm_source(raw):
-    raw = re.sub(r"(?<=[^\W\d_])-[ \t]*\n[ \t]*(?=[^\W\d_])", "", raw)
+def norm_source(raw, join=True):
+    """The source in normal form with the page of every character. With join=False a split word is not joined:
+    its hyphen and the line break stay, read as "- " (used to tell whether a quotation crosses a split)."""
+    raw = unicodedata.normalize("NFKC", raw)
+    if join:
+        raw = re.sub(r"(?<=[^\W\d_])-[ \t]*\n[ \t]*(\f?)[ \t]*([^\W\d_]+)", lambda m: m.group(2) + m.group(1), raw)
     chars, pages, page = [], [], 1
-    for ch in unicodedata.normalize("NFKC", raw).translate(_MAP).lower():
+    for ch in raw.translate(_MAP).casefold():
         if ch == "\f":
             page += 1
             ch = " "
@@ -112,7 +116,7 @@ def layout(paragraphs, lang, rng):
     pages, page = [], []
     for line in lines:
         page.append(line)
-        if len(page) >= LINES_PER_PAGE and not line.endswith("-"):   # never split a word over a page break
+        if len(page) >= LINES_PER_PAGE:   # a word split at the last line of a page runs over the page break
             pages.append(page)
             page = []
     if page:
@@ -127,6 +131,7 @@ class Source:
         self.lang, self.name, self.label, self.first_page = lang, name, label, first_page
         self.text, self.split_words, self.n_pages = layout(paragraphs, lang, rng)
         self.norm, self.pages, _ = norm_source(self.text)
+        self.unjoined = norm_source(self.text, join=False)[0]
         self.paragraphs = [p for p in paragraphs if len(p.split()) >= 12]
         self.vocab = sorted({w.strip(EDGE + "()[]") for p in paragraphs for w in p.split()
                              if len(w.strip(EDGE + "()[]")) >= 2 and not any(c.isdigit() for c in w)
@@ -145,7 +150,8 @@ class Source:
             i = rng.randint(0, len(para) - n)
             text = " ".join(para[i:i + n]).strip(EDGE + " ")
             text = text.strip("()[]“”\"'「」『』")
-            if any(ch in text for ch in '“”"「」『』[]') or "..." in text or "…" in text:
+            folded = unicodedata.normalize("NFKC", text)
+            if any(ch in folded for ch in '“”"「」『』[]') or "..." in folded or "⋯" in folded or "···" in folded:
                 continue
             if len(re.sub(r"\s", "", text)) < 12 or len(text.split()) < 3:
                 continue
@@ -167,7 +173,7 @@ def make_quote(src, form, rng):
         for _ in range(200):
             w = rng.choice(src.split_words) if src.split_words else None
             text, pos = src.unique_span(rng, need=lambda t: w is not None and w in t.split())
-            if text and (w[:3] + "-\n") in src.text and crosses_line(text, src):
+            if text and norm(text).strip(EDGE + " ") not in src.unjoined:
                 return text, src.page_of(pos), "hyphen"
     if form == "line_break":
         for _ in range(200):
@@ -276,16 +282,42 @@ def wrap(text, mark):
 
 
 DATE_LIKE = re.compile(r"\d{4}\s?[-./]\s?\d{1,2}\s?[-./]\s?\d{1,2}\.?|\d+\s?[년월일]")
+# numbers written as one amount or one range: 1억 5천만원, 107조 4,405억원, 1~3분기, 7~9월, 3-5
+MULTI = re.compile(r"\d[\d,.]*\s?(?:조|억|만|천)(?:\s?\d[\d,.]*\s?(?:조|억|만|천))+"
+                   r"|\d[\d,.]*\s?[~∼\-–]\s?\d[\d,.]*")
 NUMBER = re.compile(r"(?<![\w.,])\d{1,3}(?:,\d{3})+(?:\.\d+)?(?![\d.,]\d)|(?<![\w.,])\d+(?:\.\d+)?(?![\d.,]\d)")
 
 
+def whole_places(quote, number):
+    """Where `number` stands in `quote` as a whole number (contract, the claim field `occurrence`): every place
+    where it occurs, except inside a longer number (3 in 2023, 3 in 1.3, 3 in 3,000)."""
+    out, at = [], quote.find(number)
+    while at >= 0:
+        end = at + len(number)
+        left = quote[max(0, at - 2):at]
+        right = quote[end:end + 2]
+        glued_left = left[-1:].isdigit() or (left[-1:] in (".", ",") and left[:1].isdigit())
+        glued_right = right[:1].isdigit() or (right[:1] in (".", ",") and right[1:2].isdigit())
+        if not glued_left and not glued_right:
+            out.append(at)
+        at = quote.find(number, at + 1)
+    return out
+
+
 def numbers_in(text):
-    """Numbers inside a quotation that get an in_quote claim: whole numbers (1,000, 1.5, 30), each one token.
-    Left out: dates and years (1951년 7월 12일, 2014. 7. 1.), which the script skips as one token; a number glued
-    to letters before it (제3조, A1); and one inside an editor's insertion."""
+    """Numbers inside a quotation that get an in_quote claim, with their `occurrence` in the quotation: whole numbers
+    (1,000, 1.5, 30), each one token on its own. Left out: dates and years (1951년 7월 12일, 2014. 7. 1.), amounts and
+    ranges written with more than one number (1억 5천만원, 1~3분기), a number glued to letters before it (제3조, A1),
+    and one inside an editor's insertion. The occurrence counts every whole-number place, left-out ones included."""
     masked = DATE_LIKE.sub(lambda m: " " * len(m.group(0)), text)
+    masked = MULTI.sub(lambda m: " " * len(m.group(0)), masked)
     masked = re.sub(r"\[[^\[\]]*\]", lambda m: " " * len(m.group(0)), masked)
-    return [m.group(0) for m in NUMBER.finditer(masked)]
+    out = []
+    for m in NUMBER.finditer(masked):
+        places = whole_places(text, m.group(0))
+        if m.start() in places:
+            out.append((m.group(0), places.index(m.start()) + 1))
+    return out
 
 
 def make_note(i, sources, rng, kinds_due):
@@ -333,10 +365,10 @@ def make_note(i, sources, rng, kinds_due):
         quotes.append({"id": qid, "line": line, "text": it["text"], "source": source})
         g = {"id": qid, "line": line, "text": it["text"], "form": mark, "expected": it["expected"], "kind": it["kind"],
              "file": src.name, "page": source.get("page"), "note": it.get("note", ""), "in_quote": []}
-        for k, num in enumerate(numbers_in(it["text"]), start=1):
+        for k, (num, occurrence) in enumerate(numbers_in(it["text"]), start=1):
             cid = f"n{n:02d}_{k}"
             claims.append({"id": cid, "line": line, "quote": it["text"], "number": num, "kind": "in_quote",
-                           "quotation": qid, "occurrence": numbers_in(it["text"])[:k].count(num)})
+                           "quotation": qid, "occurrence": occurrence})
             g["in_quote"].append(cid)
         gold.append(g)
     # two short terms and one quotation without a source
