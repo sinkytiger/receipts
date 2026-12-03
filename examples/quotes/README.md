@@ -1,6 +1,6 @@
 # Example: quotations checked against their source
 
-`report.md` is a short note that quotes Article I of the Constitution of the United States five times. Two quotations are wrong on purpose, and one has no written source. `claims.json` says which file each quotation comes from and, for three of them, on which page.
+`report.md` is a short note on Article I of the Constitution of the United States, with five quotations: one from the Preamble, three from Article I and a remark attributed to Washington. Two are wrong on purpose, and the remark has no written source. `claims.json` says which file each of the other four comes from and, for three of them, on which page.
 
 ```sh
 python skills/receipts/scripts/receipts.py check examples/quotes/claims.json
@@ -21,4 +21,4 @@ The first two lines of the result:
 
 ## The source
 
-`constitution.txt` is the Preamble and Article I, Sections 1 to 3, of the Constitution of the United States, a work of the US government and not protected by copyright (17 U.S.C. 105). It was cut from `bench/quotes/sources/dev/us_constitution.txt` and laid out in lines of at most 72 characters, with a form feed every 20 lines, the page break that `pdftotext` writes. The file therefore has four pages.
+`constitution.txt` is the Preamble and Article I, Sections 1 to 3, of the Constitution of the United States, which is in the public domain. It was cut from `bench/quotes/sources/dev/us_constitution.txt` and laid out in lines of at most 72 characters, with a form feed every 20 lines, the page break that `pdftotext` writes. The file therefore has four pages.

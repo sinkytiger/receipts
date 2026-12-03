@@ -461,7 +461,7 @@ Then:
 | `unverifiable` | `segment_too_short` | A part, or the quotation without an ellipsis, has fewer than 6 characters that are not spaces outside square brackets |
 | `unverifiable` | `no_pages` | A page is given and the source has no page breaks |
 | `unverifiable` | `page_out_of_range` | The page given is not in the file |
-| `unverifiable` | `source_unsupported` | The source is not a `.txt` or `.md` file (a PDF has to be converted to text first) |
+| `unverifiable` | `source_unsupported` | The source is not a `.txt` or `.md` file (a PDF has to be converted to text first), or it is in the script's own cache folder (`.receipts`) |
 | `unverifiable` | `duplicate_claim` | A second plan entry for a quotation that already has one |
 | `uncovered` | | No plan entry names the quotation |
 
