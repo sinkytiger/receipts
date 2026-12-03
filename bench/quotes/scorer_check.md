@@ -35,3 +35,22 @@ The same eight faults, put into the fixed script, and two more: `crash_on_one_no
 | `in_quote_always_verified` | 7 (8 of 17) |
 
 All 10 copies fail at least one bar. The unchanged script, scored the same way as a copy, meets all eight.
+
+## Third round, on `6471916` (the freeze candidate, after the second and third reviews)
+
+The same ten faults, put into the script of the commit that is frozen for the held-out run, scored on 2026-12-03 on the development notes of `e6-generator-3` (23 `in_quote` claims).
+
+| copy | bars not met |
+|---|---|
+| `no_page_check` | 1 (12 of 80), 3 (68 of 80) |
+| `no_hyphen_join` | 2 (13 of 120), 4 (107 of 120) |
+| `no_gap_limit` | 1 (3 of 80), 3 (77 of 80) |
+| `case_sensitive` | 2 (58 of 120), 4 (62 of 120) |
+| `fuzzy_accept` | 1 (18 of 80), 3 (62 of 80) |
+| `no_straight_marks` | 3 (52 of 80), 4 (89 of 120), 5 (153 of 220), 7 (18 of 23), 8 (31 of 40) |
+| `brackets_literal` | 2 (20 of 120), 4 (100 of 120) |
+| `terms_counted` | 5 (220 of 220) |
+| `crash_on_one_note` | 3 (76 of 80), 4 (114 of 120), and the run fails because one plan was not answered |
+| `in_quote_always_verified` | 7 (8 of 23) |
+
+All 10 copies fail at least one bar. The unchanged script, scored the same way as a copy, meets all eight.
