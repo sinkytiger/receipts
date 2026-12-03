@@ -1,0 +1,217 @@
+{
+ "timestamp": "20261203T040354Z",
+ "set": "heldout",
+ "seed": 20261125,
+ "generator": "e6-generator-3",
+ "tool": "skills/receipts/scripts/receipts.py",
+ "commit": "bd3402b",
+ "dirty": false,
+ "totals": {
+  "notes": 40,
+  "quotations": 440,
+  "planted": 160,
+  "planted_by_kind": {
+   "a": 23,
+   "b": 23,
+   "c": 23,
+   "d": 23,
+   "e": 23,
+   "f": 23,
+   "g": 22
+  },
+  "correct_by_form": {
+   "bracket": 40,
+   "case": 17,
+   "ellipsis": 40,
+   "exact": 84,
+   "hyphen": 19,
+   "line_break": 40
+  },
+  "in_quote": 73,
+  "cases": 6
+ },
+ "tally": {
+  "planted": 160,
+  "planted_verified": 0,
+  "planted_wrong": 160,
+  "planted_unverifiable": 0,
+  "planted_other": 0,
+  "correct": 240,
+  "correct_wrong": 0,
+  "correct_verified": 240,
+  "correct_unverifiable": 0,
+  "correct_other": 0,
+  "placed": 440,
+  "found": 440,
+  "terms": 80,
+  "terms_counted": 0,
+  "in_quote": 73,
+  "in_quote_same": 73,
+  "removed": 80,
+  "removed_listed": 80,
+  "no_source": 40,
+  "no_source_ok": 40,
+  "runs_not_answered": 0
+ },
+ "measures": [
+  {
+   "id": "1",
+   "what": "planted quotations judged verified",
+   "num": 0,
+   "den": 160,
+   "bar": "== 0",
+   "pass": true
+  },
+  {
+   "id": "2",
+   "what": "correct quotations judged wrong",
+   "num": 0,
+   "den": 240,
+   "bar": "== 0",
+   "pass": true
+  },
+  {
+   "id": "3",
+   "what": "planted quotations judged wrong (rest unverifiable)",
+   "num": 160,
+   "den": 160,
+   "bar": ">= 98%",
+   "pass": true
+  },
+  {
+   "id": "4",
+   "what": "correct quotations judged verified (rest unverifiable)",
+   "num": 240,
+   "den": 240,
+   "bar": ">= 98%",
+   "pass": true
+  },
+  {
+   "id": "5",
+   "what": "placed quotations found by scan; short terms counted as quotations",
+   "num": 440,
+   "den": 440,
+   "bar": ">= 99%, terms 0",
+   "pass": true
+  },
+  {
+   "id": "6",
+   "what": "abstention cases with the expected reason, stop cases with exit code 2",
+   "num": 6,
+   "den": 6,
+   "bar": "100%",
+   "pass": true
+  },
+  {
+   "id": "7",
+   "what": "in_quote claims with the verdict of their quotation",
+   "num": 73,
+   "den": 73,
+   "bar": "100%",
+   "pass": true
+  },
+  {
+   "id": "8",
+   "what": "removed quotations listed as uncovered",
+   "num": 80,
+   "den": 80,
+   "bar": "100%",
+   "pass": true
+  }
+ ],
+ "by_planted_kind": {
+  "e": {
+   "n": 23,
+   "wrong": 23
+  },
+  "b": {
+   "n": 23,
+   "wrong": 23
+  },
+  "c": {
+   "n": 23,
+   "wrong": 23
+  },
+  "d": {
+   "n": 23,
+   "wrong": 23
+  },
+  "g": {
+   "n": 22,
+   "wrong": 22
+  },
+  "f": {
+   "n": 23,
+   "wrong": 23
+  },
+  "a": {
+   "n": 23,
+   "wrong": 23
+  }
+ },
+ "by_correct_form": {
+  "exact": {
+   "n": 84,
+   "verified": 84
+  },
+  "ellipsis": {
+   "n": 40,
+   "verified": 40
+  },
+  "bracket": {
+   "n": 40,
+   "verified": 40
+  },
+  "case": {
+   "n": 17,
+   "verified": 17
+  },
+  "line_break": {
+   "n": 40,
+   "verified": 40
+  },
+  "hyphen": {
+   "n": 19,
+   "verified": 19
+  }
+ },
+ "terms_counted": 0,
+ "no_source": {
+  "k": 40,
+  "n": 40,
+  "share": 1.0
+ },
+ "cases": [
+  {
+   "case": "no_pages",
+   "ok": true,
+   "exit": 0
+  },
+  {
+   "case": "page_out_of_range",
+   "ok": true,
+   "exit": 0
+  },
+  {
+   "case": "source_unsupported",
+   "ok": true,
+   "exit": 0
+  },
+  {
+   "case": "segment_too_short",
+   "ok": true,
+   "exit": 0
+  },
+  {
+   "case": "missing_file",
+   "ok": true,
+   "exit": 2
+  },
+  {
+   "case": "not_utf8",
+   "ok": true,
+   "exit": 2
+  }
+ ],
+ "failures": []
+}
