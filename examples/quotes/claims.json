@@ -1,0 +1,16 @@
+{
+  "document": "report.md",
+  "claims": [],
+  "quotations": [
+    {"id": "q1", "line": 3, "text": "We the People of the United States, in Order to form a more perfect Union",
+     "source": {"file": "constitution.txt", "page": 1}},
+    {"id": "q2", "line": 5, "text": "No Person shall be a Representative who shall not have attained to the Age of thirty Years",
+     "source": {"file": "constitution.txt"}},
+    {"id": "q3", "line": 7, "text": "The Number of Representatives shall not exceed one for every thirty Thousand",
+     "source": {"file": "constitution.txt", "page": 3}},
+    {"id": "q4", "line": 9, "text": "The Senate of the United States shall be composed of two Senators from each State … for six Years",
+     "source": {"file": "constitution.txt", "page": 3}},
+    {"id": "q5", "line": 11, "text": "the saucer that cools the tea", "kind": "no_source",
+     "reason": "an anecdote with no written source"}
+  ]
+}

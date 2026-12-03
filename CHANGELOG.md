@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.0 (2026-12-03)
+
+- **Quotations.** The script now checks quotations as well as numbers. `scan` lists every quotation in the document: text between `“ ”`, `" "`, `「 」` or `『 』` on one line, and block quote lines. A passage of fewer than three words and fewer than 12 characters is a term and is not counted. A plan lists its quotations beside its claims, each with the file it comes from and, when the document gives one, the page. The script compares the words with the file and gives each quotation `verified`, `wrong` (with the closest passage, or the pages where the words are), `unverifiable` or `uncovered`. The rules are in section 10 of `plan-format.md`.
+  - Case, quotation mark styles, dashes, line breaks and a word split with a hyphen at a line end do not matter. Any other difference does. An ellipsis may skip up to 2,000 characters. Text in square brackets is the editor's: it stands for up to 40 characters of the source and is not compared.
+  - Sources are `.txt` and `.md` files. Pages are split at form feeds, which `pdftotext` writes; a word split over a page break counts as on the page where it starts.
+  - A number inside a quotation can take the quotation's verdict (`in_quote`). A number inside an editor's insertion cannot.
+  - When the document has a quotation or the plan names one, the receipt gets a second first line, `N quotations / …`. A document without quotations gets the receipt it got before.
+  - A `wrong` quotation sets exit code 1. With `--strict`, an `unverifiable` or `uncovered` quotation does too.
+- `examples/quotes`: a short note on Article I of the US Constitution with two wrong quotations.
+- `SKILL.md` tells the agent how to write quotation entries, and to convert a PDF with `pdftotext` without `-layout`.
+
+How 0.3.0 was checked. E6, the evaluation of the quotation check with correct plans, was registered before the quotation code existed. Three agents that wrote none of the code reviewed it in turn before the held-out run; their findings were fixed and are listed, with the reasons, in the plan's change log. The code was frozen at commit `6471916`, and the held-out set (40 notes quoting the Korean Labor Standards Act and the Declaration of Independence, 440 quotations, 160 with a planted error) was generated and scored once, logged at `bd3402b`. It meets all 8 bars: 0 of 160 planted errors `verified` and 160 of 160 `wrong`, 0 of 240 correct quotations `wrong` and 240 of 240 `verified`, 440 of 440 quotations found by `scan` and no short term counted, 6 of 6 abstention and stop cases, 73 of 73 numbers inside quotations with their quotation's verdict, 80 of 80 removed quotations listed as `uncovered`. On the development sets the frozen code meets all bars of E1, E3 and E4, and E6 8 of 8. The held-out sets of E1 to E5 were not run again. The unit tests pass (163). The release differs from the frozen code only in its version string.
+
 ## 0.2.1 (2026-11-23)
 
 - **Korean month and quarter ranges.** The scan now skips `7~9월`, `1-9월`, `10∼12월` and `1~3분기` as dates. Before, it skipped only the part with `월` or `분기`, and the first number of the range (`7` in `7~9월`) counted as a number of the document, so it came back `uncovered` unless the plan declared it. Found while writing E5, the evaluation in which a model writes the plan against DART. Ranges of amounts (`7~9%`, `3-5개`) are still two numbers.

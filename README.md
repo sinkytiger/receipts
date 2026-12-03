@@ -1,8 +1,8 @@
 # receipts
 
-Every number your agent writes comes with a receipt, or gets flagged.
+Every number and quotation your agent writes comes with a receipt, or gets flagged.
 
-> **Status: 0.2.1.** A checking script, an agent skill, connections to SEC EDGAR and to Korea's DART, and five evaluations whose rules were written down before they were run. The results, with their limits, are [below](#what-the-evaluation-shows). E1, E2 and E3 were measured on 0.1.0, E4 and E5 on 0.2.0. Version 0.2.1 changes only how the scan reads Korean month ranges such as `7~9월`. [CHANGELOG.md](CHANGELOG.md) says what changed between them.
+> **Status: 0.3.0.** A checking script for numbers and quotations, an agent skill, connections to SEC EDGAR and to Korea's DART, and six evaluations whose rules were written down before they were run. The results, with their limits, are [below](#what-the-evaluation-shows). E1, E2 and E3 were measured on 0.1.0, E4 and E5 on 0.2.0, and E6, the quotation check, on 0.3.0. [CHANGELOG.md](CHANGELOG.md) says what changed between them.
 
 [한국어](README.ko.md)
 
@@ -18,6 +18,8 @@ The model proposes, code decides.
 2. The model writes a plan: for each number, the sentence it is in, the source cell it comes from, and the formula. The plan holds locations, not values.
 3. Code reads the sources, recomputes, and gives each number a verdict: `verified`, `wrong`, or `unverifiable`.
 4. Numbers the plan left out are listed as `uncovered`.
+
+Quotations go the same way: code finds every quotation, the plan names the file each one comes from, and code compares the words.
 
 ## Install the skill in Claude Code
 
@@ -121,19 +123,52 @@ python skills/receipts/scripts/receipts.py check examples/dart/claims.json --dar
 
 The note gives 194.0조원 as the third-quarter net profit. That is the figure for January to September. The quarter alone was 75.1조원.
 
+## Check quotations
+
+A quotation is checked the way a number is. The script finds every quotation in the document, the plan names the file each one comes from, and code compares the words.
+
+```json
+"quotations": [
+  {"id": "q1", "line": 3, "text": "We the People of the United States, in Order to form a more perfect Union",
+   "source": {"file": "constitution.txt", "page": 1}}
+]
+```
+
+- The scan reads text between `“ ”`, `" "`, `「 」` and `『 』` on one line, and block quote lines (`> `). A passage of fewer than three words and fewer than 12 characters is a term, such as “chuse”, and is not counted.
+- Case, quotation mark styles, dashes, line breaks and a word split with a hyphen at the end of a line do not matter. Any other difference does: one changed word makes the quotation `wrong`. An ellipsis may skip up to 2,000 characters. Text in square brackets is the editor's and is not compared.
+- With a page, the words must start on that page. Pages are split at form feeds, which `pdftotext` writes, so a PDF is converted first: `pdftotext paper.pdf paper.txt`.
+- A quotation without a written source (a translation, something said on a call) is marked `no_source` with the reason. It is counted as `unverifiable`, never as `verified`.
+- A number inside a quotation can take the verdict of its quotation (`in_quote`).
+- It does not read single quotation marks or quotations that run over two lines. A quotation that runs over a page break where the source repeats a running head is `wrong`.
+
+The rules are in section 10 of [plan-format.md](skills/receipts/references/plan-format.md).
+
+[examples/quotes](examples/quotes) is a short note on Article I of the US Constitution with two wrong quotations:
+
+```sh
+python skills/receipts/scripts/receipts.py check examples/quotes/claims.json
+```
+
+```
+0 numbers / 0 verified / 0 wrong / 0 unverifiable / 0 uncovered
+5 quotations / 2 verified / 2 wrong / 1 unverifiable / 0 uncovered   (not counted: 1 short term)
+```
+
+The note gives the age for the House as thirty years. The Constitution says twenty five, and the receipt shows that passage. The other wrong quotation is on page 2, not on page 3 as the plan cites it.
+
 ## What is here now
 
 - [skills/receipts/SKILL.md](skills/receipts/SKILL.md): the skill. It tells an agent how to write the plan, run the script and report the result without overstating it.
-- [skills/receipts/scripts/receipts.py](skills/receipts/scripts/receipts.py): `scan`, `check` and `report`, and the look-ups `edgar` and `dart`. Standard library only.
-- [skills/receipts/references/plan-format.md](skills/receipts/references/plan-format.md): the plan format, the rules for reading and comparing numbers, and the outputs. The script and the benchmark both follow it.
-- [examples/quickstart](examples/quickstart): a short report, its source and a plan. [examples/edgar](examples/edgar): a note checked against SEC filings. [examples/dart](examples/dart): a Korean note checked against DART filings.
+- [skills/receipts/scripts/receipts.py](skills/receipts/scripts/receipts.py): `scan`, `check` and `report`, and the look-ups `edgar` and `dart`. It checks numbers and quotations. Standard library only.
+- [skills/receipts/references/plan-format.md](skills/receipts/references/plan-format.md): the plan format, the rules for reading and comparing numbers and quotations, and the outputs. The script and the benchmark both follow it.
+- [examples/quickstart](examples/quickstart): a short report, its source and a plan. [examples/edgar](examples/edgar): a note checked against SEC filings. [examples/dart](examples/dart): a Korean note checked against DART filings. [examples/quotes](examples/quotes): a note whose quotations are checked against a source text.
 - [tests](tests): unit tests. Run `python -m unittest discover -s tests`.
-- [bench](bench): the planted-error benchmark generator and scorer; [bench/edgar](bench/edgar) and [bench/dart](bench/dart), the builders and scorers for the EDGAR and DART connections; [bench/e2](bench/e2) and [bench/e5](bench/e5), the harnesses, scorers, spending records and conversations of the evaluations with a model.
-- [docs/design.md](docs/design.md) and [docs/eval-plan.md](docs/eval-plan.md): the design, and the evaluation plan. E1 was fixed before any code existed, E3 and E4 before their connections were written, E2's details before its harness, and E5 before its generator and harness.
+- [bench](bench): the planted-error benchmark generator and scorer; [bench/edgar](bench/edgar) and [bench/dart](bench/dart), the builders and scorers for the EDGAR and DART connections; [bench/quotes](bench/quotes), the sources, generator and scorer of the quotation evaluation; [bench/e2](bench/e2) and [bench/e5](bench/e5), the harnesses, scorers, spending records and conversations of the evaluations with a model.
+- [docs/design.md](docs/design.md) and [docs/eval-plan.md](docs/eval-plan.md): the design, and the evaluation plan. E1 was fixed before any code existed, E3 and E4 before their connections were written, E2's details before its harness, E5 before its generator and harness, and E6 before the quotation code.
 
 ## What the evaluation shows
 
-The rules for each evaluation were fixed in [docs/eval-plan.md](docs/eval-plan.md) before it was run. For each release the code was frozen in one commit before its held-out sets were used: `a84647c` for E1, E2 and E3 (version 0.1.0) and `2ae4742` for E4 (version 0.2.0). The held-out sets of E1, E2 and E3 were each run once. E4's was scored three times, because the first two scorings were cut short. The E4 section says how. E5 was run after the 0.2.0 release, with the same script and skill: its harness was frozen at `15b4dc5` and its held-out run was made once, on that commit.
+The rules for each evaluation were fixed in [docs/eval-plan.md](docs/eval-plan.md) before it was run. For each release the code was frozen in one commit before its held-out sets were used: `a84647c` for E1, E2 and E3 (version 0.1.0) and `2ae4742` for E4 (version 0.2.0). The held-out sets of E1, E2 and E3 were each run once. E4's was scored three times, because the first two scorings were cut short. The E4 section says how. E5 was run after the 0.2.0 release, with the same script and skill: its harness was frozen at `15b4dc5` and its held-out run was made once, on that commit. For E6 (version 0.3.0) the code was frozen at `6471916`, and its held-out set was generated and scored once, on a later commit that differs from it only in run logs and records. The released 0.3.0 differs from the frozen code only in its version string.
 
 | | Question | Held-out result |
 |---|---|---|
@@ -142,6 +177,7 @@ The rules for each evaluation were fixed in [docs/eval-plan.md](docs/eval-plan.m
 | **E3** | Does the EDGAR connection return what the filing prints? 20 companies, 40 filings, 1,169 facts. | All 6 pass bars met. No wrong value. 1,167 of 1,169 verified when the filing is named. |
 | **E4** | Does the DART connection return what the company filed, and does it tell neighbouring columns apart? 31 companies, 177 sets of statements, 44,829 amounts. | All 8 pass bars met, on the third scoring. The first two were cut short and are reported below. No wrong value in any of them. |
 | **E5** | When a model has to find the DART locators itself, are the wrong numbers flagged? Claude Haiku 5.5, 31 Korean documents about 31 companies, 124 planted errors, 248 correct statements. | With the skill and the script: 124 of 124 planted errors flagged, 0 of 248 correct statements flagged. The same model reviewing on its own, with the statements in front of it: 120 of 124 and 2 of 248 under the rule fixed beforehand (124 of 124 if one reply with a stray character is read by hand). No pass bars. |
+| **E6** | Given a correct plan, does the script judge quotations correctly? 40 synthetic notes quoting the Korean Labor Standards Act and the Declaration of Independence, 440 quotations, 160 with a planted error. | All 8 pass bars met. No planted error was accepted and no correct quotation was flagged. |
 
 ### E1, the script alone
 
@@ -227,24 +263,39 @@ The same model (Claude Haiku 5.5) ran both arms. With the skill it gets the docu
 
 What to keep in mind: the notes are made from sentence templates that name the statements and the period in every sentence, so real notes are harder. The form `7~9월` was avoided because the scan of 0.2.0 counts its first number as a number of the document. Version 0.2.1 fixes that. It is one model, one setting, one run. There were no pass bars. By kind, the model alone flagged a 21 of 21, b 30 of 31, c 26 of 27, d 26 of 27 and e 17 of 18; the skill flagged all of each. Before the run an agent that wrote none of the code reviewed the generator, the harness and the scorer, and its findings were fixed before any held-out document existed. All of E5 cost US$0.90 in 258 requests, two rehearsals included. The conversations, the tool calls and every plan are in [bench/e5/records](bench/e5/records).
 
+### E6, quotations
+
+No model is involved. A seeded generator writes short notes that quote public-domain texts, with their gold plans. The sources are laid out the way `pdftotext` lays out a printed page: lines of at most 72 characters, some English words split with a hyphen at the end of a line, a page break every 40 lines, and a first page numbered 1 or 101 to 499. Development: the Constitution of the Republic of Korea and the Constitution of the United States. Held-out: the Korean Labor Standards Act (근로기준법) and the Declaration of Independence, which were not used before the held-out run. Each note has 10 quotations. Six are correct, in the forms the rules allow: the exact words, words over a line break, a word split at a line end, a change of case, an ellipsis, an editor's insertion. Four carry a planted error: a word changed, a word added or dropped, a paraphrase, the right words with the wrong page, an ellipsis joining two passages in the wrong order or too far apart, words from the other source, a number changed. On the held-out seed (40 notes):
+
+- 160 of 160 planted errors were judged `wrong` and none `verified`; 240 of 240 correct quotations were judged `verified` and none `wrong`.
+- `scan` found 440 of 440 quotations and counted none of the 80 short terms. 80 of 80 quotations removed from a plan were listed as `uncovered`, and 73 of 73 numbers inside quotations took the verdict of their quotation.
+- 4 of 4 abstention cases gave the expected reason, and 2 of 2 runs with a missing source or one that is not valid UTF-8 stopped.
+
+What to keep in mind:
+
+- **Three reviews before the held-out run.** Three agents that wrote none of the code reviewed it in turn, each with a matcher of its own and thousands of generated cases. They found real defects: a page check that looked at the page before, numbers inside an editor's insertion taken as checked, a generator that could attach two claims to one number, a search that took minutes on long sources. All were fixed before the held-out run. The plan's change log lists each finding, and the sentences of earlier entries that did not hold. The scorer was checked three times with deliberately broken copies of the script, last on the frozen code: each of ten copies fails at least one bar ([bench/quotes/scorer_check.md](bench/quotes/scorer_check.md)).
+- **What the notes do not test.** The forms are those the generator writes. Neither layout split a word over a page break, so the held-out run did not use that path; the third reviewer tested it with short pages forced on the development sources. The notes are made from templates, and real documents quote with more variety. Quotations over two lines, single quotation marks and running heads at page breaks are not read at all (section 10 lists them). Text converted from a real PDF was not tried.
+- **No model is involved.** E6 gives the script correct plans. How well a model writes quotation plans was not measured.
+
 ### What was not measured
 
 - Whether an agent picks up the skill when it is not named.
 - Agents other than Claude Code, and the `/plugin` command typed inside the app (the command-line form was tested).
 - A model writing plans against EDGAR. E2 used files only, and E5 covers DART.
+- A model writing quotation plans, and quotations checked against text converted from real PDFs.
 - Real documents. Checks of real documents may appear here as examples. They are not performance estimates.
 
 ### Where the runs are
 
-Every scoring of the tool is logged with its commit: [bench/runs.jsonl](bench/runs.jsonl) for E1, [bench/e2/runs.jsonl](bench/e2/runs.jsonl) for E2, [bench/edgar/runs.jsonl](bench/edgar/runs.jsonl) for E3, [bench/dart/runs.jsonl](bench/dart/runs.jsonl) for E4, [bench/e5/runs.jsonl](bench/e5/runs.jsonl) for E5. The development runs of E1 to E4 are there too; E5's two rehearsals were scored but not logged. For E1, E2 and E3 the code was frozen at commit `a84647c`. The held-out runs were made on later commits that differ from it only in results and logs. Versions 0.1.1 and 0.2.0 changed code after that. The held-out sets of E1, E2 and E3 were not run again: both versions were rerun on the development sets only, where they meet every bar of E1 and E3. For E4 the code was frozen at commit `2ae4742`, and its held-out scorings are logged at `f3a841c`, as `nogit` (git could not be run while the app was being updated) and at `79dafe1`. E5's held-out run was made on `15b4dc5` and its scoring is logged at `f74ce9e`. Scorings of deliberately broken copies of the tool are not in these files. The plan's change log reports them.
+Every scoring of the tool is logged with its commit: [bench/runs.jsonl](bench/runs.jsonl) for E1, [bench/e2/runs.jsonl](bench/e2/runs.jsonl) for E2, [bench/edgar/runs.jsonl](bench/edgar/runs.jsonl) for E3, [bench/dart/runs.jsonl](bench/dart/runs.jsonl) for E4, [bench/e5/runs.jsonl](bench/e5/runs.jsonl) for E5, [bench/quotes/runs.jsonl](bench/quotes/runs.jsonl) for E6. The development runs of E1 to E4 and E6 are there too; E5's two rehearsals were scored but not logged. For E1, E2 and E3 the code was frozen at commit `a84647c`. The held-out runs were made on later commits that differ from it only in results and logs. Versions 0.1.1 and 0.2.0 changed code after that. The held-out sets of E1, E2 and E3 were not run again: both versions were rerun on the development sets only, where they meet every bar of E1 and E3. For E4 the code was frozen at commit `2ae4742`, and its held-out scorings are logged at `f3a841c`, as `nogit` (git could not be run while the app was being updated) and at `79dafe1`. E5's held-out run was made on `15b4dc5` and its scoring is logged at `f74ce9e`. E6's code was frozen at `6471916`; its held-out run is logged at `bd3402b`, which differs from it only in run logs and records. Scorings of deliberately broken copies of the tool are not in these files. The plan's change log reports them.
 
 ## Roadmap
 
 Done in 0.1.0: the core script and its benchmark, the skill and plugin, the SEC EDGAR connection, and the three evaluations. Done in 0.1.1: one-day periods on EDGAR. Done in 0.2.0: Korean filings (DART) and their evaluation.
 
-Done after 0.2.0, with the same script and skill: E5, a model writing plans against DART. Done in 0.2.1: Korean month and quarter ranges (`7~9월`, `1~3분기`) in the scan.
+Done after 0.2.0, with the same script and skill: E5, a model writing plans against DART. Done in 0.2.1: Korean month and quarter ranges (`7~9월`, `1~3분기`) in the scan. Done in 0.3.0: quotations, and their evaluation (E6).
 
-Next: an audit of non-numeric claims, PDF sources, and a model writing plans against EDGAR.
+Next: a model writing quotation plans, other claims that are not numbers, PDF sources, and a model writing plans against EDGAR.
 
 ## License
 

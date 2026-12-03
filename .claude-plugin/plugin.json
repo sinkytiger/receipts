@@ -1,7 +1,7 @@
 {
   "name": "receipts",
-  "version": "0.2.1",
-  "description": "Every number your agent writes comes with a receipt, or gets flagged. A skill plus a standard-library script: the model says where each number comes from, code reads the sources, recomputes and gives the verdict.",
+  "version": "0.3.0",
+  "description": "Every number and quotation your agent writes comes with a receipt, or gets flagged. A skill plus a standard-library script: the model says where each number or quotation comes from, code reads the sources, recomputes or compares, and gives the verdict.",
   "author": {
     "name": "sinkytiger"
   },
@@ -14,6 +14,7 @@
     "data",
     "sec-edgar",
     "dart",
+    "quotations",
     "skill"
   ]
 }
